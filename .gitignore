@@ -1,0 +1,30 @@
+# Local models and generated output
+/data/
+/outputs/
+*.skp
+*.skb
+*.usd
+*.usda
+*.usdc
+*.usdz
+
+# Environments and caches
+.cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+*.log
+
+# Local credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
