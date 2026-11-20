@@ -1,0 +1,5 @@
+{
+  "name": "su-to-usd-agent-mesh-tools",
+  "private": true,
+  "dependencies": {"meshoptimizer": "1.3.0"}
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "SU → USD 场景流水线"
+  short_description: "转换并清理导航交互场景，去除文字并验证标准 USD 交付文件"
+  default_prompt: "使用 $su-usd-pipeline 将我的 SKP 场景转换为去文字的导航与物体交互场景，并导出和检查标准交付包。"

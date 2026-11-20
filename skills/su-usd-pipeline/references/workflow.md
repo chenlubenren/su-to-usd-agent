@@ -1,0 +1,113 @@
+# 审阅与执行契约
+
+本节适用于当前 Codex 会话直接审阅并写计划，不调用独立模型服务的方式。执行命令都使用同一个已安装的 `su_usd` 核心。所有相对路径按命令当前目录或任务 JSON 所在目录解析；下面文件名为具体操作示例，替换为当前用户的实际输入和输出。
+
+此方式在每条命令的子命令前加全局 `--no-env`，例如 `python -m su_usd --no-env run data/job.json`，避免默认读取当前目录 `.env`。该参数也禁用任务内 `env_file`；显式提供已审阅 `plan`，确保不会进入外部模型分支。
+
+## 1. 导入与清点
+
+从 SKP 开始时先建立固定的导入产物：
+
+```powershell
+python -m su_usd import source.skp data/imported.usdc
+python -m su_usd inspect data/imported.usdc --out data/manifest.json --scene-id scene001 --category 13停车场
+```
+
+若输入已有 USD，直接检查。外部审阅计划针对同一 USD 内容、依赖和对象分组；写计划后不要重新导入到另一临时位置，再期待原计划仍匹配。
+
+`inspect` 的对象分组只是起点。若实例中混有字形、家具和结构，先建立新的 `scene-spec.json`，明确互不重叠的 `objects` 及 `rooms`，再用 `--scene-spec data/scene-spec.json` 重新检查；后续任务也引用同一份 spec。每个可见 render mesh 必须恰好归属一个对象，所有 `mesh_paths` 位于对应 `prim_path` 之下；不要把同材质的物件全场合并。
+
+需要孤立几何证据时，可在当前任务运行一段 Python 调用公开模块：
+
+```python
+from pathlib import Path
+from pxr import Usd
+from su_usd.common import read_json
+from su_usd.preview import object_preview
+
+manifest = read_json("data/manifest.json")
+stage = Usd.Stage.Open(manifest["source_usd"])
+for obj in manifest["objects"]:
+    object_preview(stage, obj, Path("data/views") / (obj["object_id"] + ".png"))
+```
+
+视图只用于几何证据，不带纹理。直接读取 `manifest.materials[].textures[].path` 指向的真实贴图，按内容去重后审阅；需要时查看完整 USD、多角度或局部视图。`diagnose_scene(source, manifest)` 可以列出共面和顶盖几何候选，不能自行决定地面优先权或删除上层楼板。
+
+检查导入报告 `<stem>_source-info.json`。`needs_review` 表示未处理实体、UV 或精度问题；解决前不能把该转换称为完整保真。阶段报告中的限制必须传递到交付结论。
+
+## 2. 写计划
+
+计划 JSON 从本次 manifest 复制 `source_sha256` 和 `scene_fingerprint`，不要手填或复用旧值。顶层包含：
+
+| 字段 | 用途 |
+| --- | --- |
+| `schema_version` | 当前为 `1` |
+| `source_sha256`、`scene_fingerprint` | 绑定实际输入和对象分组 |
+| `actions` | 精确动作；每项包含 `action`、`parameters` 和非空 `reason` |
+| `semantic_objects` | 按已有 `object_id` 更新类别、角色与英文描述；不能重定向 `prim_path` 或 `mesh_paths` |
+| `post_edit_semantic_objects` | 对材质替换、代理或其他改变外观/语义的保留对象，提供已复核的最终描述 |
+| `rooms` | 真实房间清单；未知不编造，物体 `room_id` 可以为 `null` |
+| `needs_review` | 尚未解决的具体问题字符串列表 |
+| `diagnostic_decisions` | 对合法叠层或必须保留的顶盖候选，记录 `mesh_paths`、`decision: "keep"` 和非空 `reason`；路径使用实际诊断结果 |
+| `text_policy` | `{ "enabled": true, "audit": { "textures": [...], "geometry": [...] } }` |
+
+纹理 audit 每项使用真实 `material_path`、`sha256`、`status`（`text` / `clear` / `uncertain`）和证据说明。几何 audit 每项使用 `object_id`、`status`、`preview_complete` 和证据；只有已具备相应表面审阅覆盖时才能将 `preview_complete` 设为 true。生成器的已知合成几何可引用构造事实，真实资产必须有实际审阅依据。
+
+对最终保留物体补充可靠英文 `description`，以及可获得的 `appearance`、`identity_attributes`、`spatial_description`。未知外观属性留空；`aliases`、`referring_expressions`、`relations` 可以为空。不要把几何投影里的灰色当作原始材质颜色，也不要保留已经去除的招牌文字或旧外观描述。
+
+支持的动作与关键参数：
+
+| 动作 | 目标与参数 |
+| --- | --- |
+| `keep` / `request_review` | `object_id`；保留或待审 |
+| `remove_object` | `object_id`；完整非保护对象，未知角色删除必须有明确证据和 `confirmed: true` |
+| `remove_text_geometry` | `object_id`、`confirmed: true`；只用于完整、孤立的文字对象 |
+| `remove_roof_part` | `object_id`、`confirmed: true`；可用 `mesh_paths` 精确指定所属子网格；必须已确认楼层关系 |
+| `strip_text_material` | `material_path`、`confirmed: true`、可选 `color: [r,g,b]`；无字材质替换，不删除物体 |
+| `repair_coplanar_region` | `object_id`、`occluder_object_ids`；先确定区域归属，`plane_tolerance_m` 默认 0.0001 |
+| `replace_proxy` | `object_id`、`confirmed: true`、`shape: "box"`；仅非保护、有厚度、单一无贴图材质对象，保留局部坐标外框 |
+| `simplify_mesh` | `object_id`、`ratio`、`max_error_m`；第一版禁止保护对象减面 |
+
+参数位于每项 `parameters` 对象中。不要执行模型生成的任意代码来代替受控动作。具体参数受到执行器校验；拒绝的动作应修正规划或对象划分，不能绕过保护。
+
+`action`、`object_id`（或 `material_path`）和 `reason` 位于动作顶层；只有 `confirmed/color/mesh_paths/occluder_object_ids/ratio/max_error_m` 等操作参数放在 `parameters`。`scene_id`、`object_id` 使用 ASCII 字母或下划线开头，随后可有字母、数字、下划线；分类与项目文件夹可以使用中文。调用 USD Python 的导出函数时使用解析后的绝对路径，避免 Windows 中文工作目录下的相对路径问题。
+
+对共面候选，执行明确裁切/移除，或在 `diagnostic_decisions` 中为该路径对写下有依据的保留理由。只有名称暗示标线、没有实际审阅时不能填写保留结论。顶盖决策同样记录单个候选 mesh 的路径；未解决候选会阻止完整交付。
+
+## 3. 运行和复核
+
+任务文件以已检查的 USD 为 `source`，显式引用计划，因此不会发起独立模型调用。例如将下列文件保存为 `data/job.json`，与 manifest、导入文件和审阅计划放在同一目录：
+
+```json
+{
+  "source": "imported.usdc",
+  "scene_id": "scene001",
+  "category": "13停车场",
+  "project": "项目1",
+  "output_root": "../outputs/交付模型",
+  "plan": "reviewed-plan.json",
+  "allow_incomplete": false,
+  "strip_text": true
+}
+```
+
+使用过 `scene-spec.json` 时，在任务中增加相同文件的 `scene_spec` 路径。然后运行：
+
+```powershell
+python -m su_usd run data/job.json
+python -m su_usd validate outputs/交付模型/13停车场/项目1
+```
+
+`run` 不覆盖已有项目，修订输出使用新项目/版本目录。只有需要交付待审草稿时才将 `allow_incomplete` 设为 true，并明确其状态；它不能绕过无效几何或不一致引用。检查标准输出、`.runs/.../run.json`、变更清单和最终报告，区分失败、待审和通过。
+
+任务的 `roof_mode` 默认 `review`。只有已有场景证据或用户用途明确确定为单层时，才设置 `single_storey`；它给自动规划提供上下文，不代表任意高处平面都可删除。
+
+最小可复跑演示：
+
+```powershell
+python -m su_usd demo --directory data/skill-demo
+python -m su_usd run data/skill-demo/job.json
+python -m su_usd validate data/skill-demo/delivery/演示/项目1
+```
+
+演示含生成的文字贴图、孤立字形和受保护交互物体，不依赖外部模型或 API key。它验证工具链，不代表真实大型场景已经通过视觉或物理验收。
