@@ -59,7 +59,7 @@ def _clone_shader(source,target,prefix,back=False):
     return result
 
 
-def consolidate_exact_pairs(meshes,double_sided):
+def _consolidate_parent_pairs(meshes,double_sided):
     groups=defaultdict(list)
     for obj in meshes:
         if double_sided[obj]:continue
@@ -124,3 +124,84 @@ def consolidate_exact_pairs(meshes,double_sided):
             remove_objects.append(obj)
     if remove_objects:bpy.data.batch_remove(ids=remove_objects)
     return {'paired_triangles':pair_count,'material_pairs':len(paired_materials),'new_objects':new_objects,'single_sided_remaining':modified}
+
+
+def _consolidate_residual_pairs(meshes):
+    """Pair leftover single sides across parents and inside one mesh.
+
+    Equal world transforms imply equal local coordinate frames even when the
+    hierarchy differs. Keep the first object's parent/local matrix on generated
+    objects; no transform baking or position tolerance is introduced.
+    """
+    from render_pairing import exact_opposite_pairs
+    groups=defaultdict(list)
+    for obj in meshes:
+        groups[tuple(float(v) for row in obj.matrix_world for v in row)].append(obj)
+    new_objects=[];remaining=[];remove_objects=[];pair_count=0;paired_materials={}
+    def material(front,back):
+        key=(front.name,back.name)
+        if key not in paired_materials:
+            mat=bpy.data.materials.new('USD residual sides '+str(len(paired_materials)));mat.use_nodes=True
+            tree=mat.node_tree;tree.nodes.clear()
+            fs=_clone_shader(front,tree,'front_');bs=_clone_shader(back,tree,'back_',True)
+            geo=tree.nodes.new('ShaderNodeNewGeometry');mix=tree.nodes.new('ShaderNodeMixShader');out=tree.nodes.new('ShaderNodeOutputMaterial')
+            tree.links.new(geo.outputs['Backfacing'],mix.inputs[0]);tree.links.new(fs,mix.inputs[1]);tree.links.new(bs,mix.inputs[2]);tree.links.new(mix.outputs[0],out.inputs['Surface'])
+            paired_materials[key]=mat
+        return paired_materials[key]
+    for objects in groups.values():
+        datas={o:_read(o) for o in objects}
+        datas={o:d for o,d in datas.items() if d is not None}
+        objects=list(datas)
+        if not objects:continue
+        offsets=np.r_[0,np.cumsum([len(datas[o][0]) for o in objects])]
+        xyz=np.concatenate([datas[o][0] for o in objects]);ns=np.concatenate([datas[o][1] for o in objects])
+        matches=exact_opposite_pairs(xyz,ns)
+        del xyz,ns
+        if not matches:continue
+        used=defaultdict(set);points=[];normals=[];uv_front=[];uv_back=[];indices=[];materials=[];slots={}
+        for af,bf,border in matches:
+            ax=int(np.searchsorted(offsets,af,side='right')-1);bx=int(np.searchsorted(offsets,bf,side='right')-1)
+            ao,bo=objects[ax],objects[bx];ai,bi=af-offsets[ax],bf-offsets[bx]
+            a,b=datas[ao],datas[bo]
+            am=ao.material_slots[int(a[3][ai])].material;bm=bo.material_slots[int(b[3][bi])].material
+            mat=material(am,bm)
+            if mat.name not in slots:slots[mat.name]=len(materials);materials.append(mat)
+            points.append(a[0][ai]);normals.append(a[1][ai]);indices.append(slots[mat.name])
+            uv_front.append(a[2]['st'][ai] if 'st' in a[2] else np.zeros((3,2)))
+            uv_back.append(b[2]['st'][bi][border] if 'st' in b[2] else np.zeros((3,2)))
+            used[ao].add(int(ai));used[bo].add(int(bi))
+        primary=next(iter(used))
+        created=_write('USD_exact_residual_sides',np.array(points),np.array(normals),
+                       {'st':np.array(uv_front),'su_back_st':np.array(uv_back)},indices,materials,
+                       primary.parent,primary.matrix_local.copy())
+        new_objects.append(created);pair_count+=len(matches)
+        for obj,removed in used.items():
+            data=datas[obj];keep=np.array([i for i in range(len(data[0])) if i not in removed],int)
+            if len(keep):
+                replacement=_write(obj.name+'_remaining',data[0][keep],data[1][keep],
+                    {k:v[keep] for k,v in data[2].items()},data[3][keep],
+                    [s.material for s in obj.material_slots],obj.parent,obj.matrix_local.copy())
+                new_objects.append(replacement);remaining.append(replacement)
+            remove_objects.append(obj)
+    removed=set(remove_objects)
+    remaining.extend(o for o in meshes if o not in removed)
+    if remove_objects:bpy.data.batch_remove(ids=remove_objects)
+    return {'paired_triangles':pair_count,'material_pairs':len(paired_materials),
+            'new_objects':new_objects,'single_sided_remaining':remaining}
+
+
+def consolidate_exact_pairs(meshes,double_sided):
+    first=_consolidate_parent_pairs(meshes,double_sided)
+    bpy.context.view_layer.update()  # Resolve new remainder objects' world transforms.
+    created=set(first['new_objects']);unpaired=set(first['single_sided_remaining'])
+    alive=list(bpy.context.scene.objects)
+    singles=[o for o in alive if o.type=='MESH' and
+             (o in unpaired or (o not in created and o in double_sided and not double_sided[o]))]
+    second=_consolidate_residual_pairs(singles)
+    alive=set(bpy.context.scene.objects)
+    return {'paired_triangles':first['paired_triangles']+second['paired_triangles'],
+            'parent_paired_triangles':first['paired_triangles'],
+            'residual_paired_triangles':second['paired_triangles'],
+            'material_pairs':first['material_pairs']+second['material_pairs'],
+            'new_objects':[o for o in first['new_objects'] if o in alive]+second['new_objects'],
+            'single_sided_remaining':second['single_sided_remaining']}
