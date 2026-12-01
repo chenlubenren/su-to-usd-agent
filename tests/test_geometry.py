@@ -321,6 +321,19 @@ def test_independent_geometry_check_restores_bad_simplifier_result(tmp_path,monk
     assert np.array_equal(np.asarray(UsdGeom.Mesh(result.GetPrimAtPath('/World/grid')).GetPointsAttr().Get()),before)
 
 
+def test_batched_triangle_tree_matches_exhaustive_point_distances():
+    from su_usd.geometry import _TriangleTree, _triangle_distances
+    rng = np.random.default_rng(731)
+    triangles = rng.normal(size=(113, 3, 3))
+    points = np.concatenate((rng.normal(size=(91, 3))*3,
+                             triangles[:7].reshape(-1, 3),
+                             triangles[:7].mean(1)))
+    tree = _TriangleTree(triangles)
+    exhaustive = np.array([np.sqrt(_triangle_distances(p, triangles).min()) for p in points])
+    assert np.allclose(tree.distances(points), exhaustive, rtol=1e-12, atol=1e-12)
+    assert np.allclose([tree.distance(p) for p in points], exhaustive, rtol=1e-12, atol=1e-12)
+
+
 def test_nested_shared_shader_container_is_not_deleted(tmp_path):
     stage,path=stage_fixture(tmp_path);mesh=plane(stage,'mesh')
     graph=UsdShade.NodeGraph.Define(stage,'/World/Library')

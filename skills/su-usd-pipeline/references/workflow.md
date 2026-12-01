@@ -2,7 +2,7 @@
 
 本节适用于当前 Codex 会话直接审阅并写计划，不调用独立模型服务的方式。执行命令都使用同一个已安装的 `su_usd` 核心。所有相对路径按命令当前目录或任务 JSON 所在目录解析；下面文件名为具体操作示例，替换为当前用户的实际输入和输出。
 
-此方式在每条命令的子命令前加全局 `--no-env`，例如 `python -m su_usd --no-env run data/job.json`，避免默认读取当前目录 `.env`。该参数也禁用任务内 `env_file`；显式提供已审阅 `plan`，确保不会进入外部模型分支。
+所有执行任务必须显式引用已审阅 `plan`。当前工具不读取模型服务凭据，也不存在无计划自动调用外部模型的分支。
 
 ## 1. 导入与清点
 
@@ -86,8 +86,7 @@ for obj in manifest["objects"]:
   "project": "项目1",
   "output_root": "../outputs/交付模型",
   "plan": "reviewed-plan.json",
-  "allow_incomplete": false,
-  "strip_text": true
+  "allow_incomplete": false
 }
 ```
 
@@ -100,7 +99,7 @@ python -m su_usd validate outputs/交付模型/13停车场/项目1
 
 `run` 不覆盖已有项目，修订输出使用新项目/版本目录。只有需要交付待审草稿时才将 `allow_incomplete` 设为 true，并明确其状态；它不能绕过无效几何或不一致引用。检查标准输出、`.runs/.../run.json`、变更清单和最终报告，区分失败、待审和通过。
 
-任务的 `roof_mode` 默认 `review`。只有已有场景证据或用户用途明确确定为单层时，才设置 `single_storey`；它给自动规划提供上下文，不代表任意高处平面都可删除。
+顶盖候选须由当前会话根据层高、楼板、坡道与可行走表面审阅，不把任意高处平面都当作可删除的顶盖。
 
 最小可复跑演示：
 

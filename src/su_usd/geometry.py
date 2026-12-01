@@ -250,7 +250,7 @@ def _shading_network(stage, material):
     return found
 
 
-def _strip_material(stage, path, parameters):
+def _strip_material(stage, path, parameters, external_inputs=None):
     prim = stage.GetPrimAtPath(path)
     _require(prim and prim.IsA(UsdShade.Material), 'Unknown material: ' + path)
     material = UsdShade.Material(prim)
@@ -282,8 +282,9 @@ def _strip_material(stage, path, parameters):
                 removed_assets.append(attr.Get().path)
     # Disconnect this material, but do not delete child shaders here: another
     # material can share those nodes. Reachability pruning removes only orphans.
-    external_inputs = {str(connection) for p in stage.Traverse() if p != prim
-                       for attr in p.GetAttributes() for connection in attr.GetConnections()}
+    if external_inputs is None:
+        external_inputs = {str(connection) for p in stage.Traverse() if p != prim
+                           for attr in p.GetAttributes() for connection in attr.GetConnections()}
     for prop in list(prim.GetProperties()):
         if prop.GetName().startswith('outputs:') or (prop.GetName().startswith('inputs:')
                                                     and str(prop.GetPath()) not in external_inputs):
@@ -449,6 +450,53 @@ class _TriangleTree:
                 pending.extend(children)
         return math.sqrt(max(0,best))
 
+    def distances(self, points):
+        """Same exact leaf distances as distance(), traversed in point batches."""
+        points = np.asarray(points, np.float64)
+        best = np.full(len(points), np.inf)
+        pending = [(self.root, np.arange(len(points)))]
+        while pending:
+            node, ids = pending.pop()
+            delta = np.maximum(np.maximum(node[0]-points[ids], points[ids]-node[1]), 0)
+            ids = ids[np.einsum('ij,ij->i', delta, delta) <= best[ids]]
+            if not len(ids):
+                continue
+            if node[2] is None:
+                # Nearer average child last on the stack improves pruning. Both
+                # children are still visited for every point whose bound permits it.
+                children = []
+                for child in (node[3], node[4]):
+                    d = np.maximum(np.maximum(child[0]-points[ids], points[ids]-child[1]), 0)
+                    children.append((float(np.square(d).sum()), child))
+                for _, child in sorted(children, key=lambda pair: pair[0], reverse=True):
+                    pending.append((child, ids))
+                continue
+            triangles = self.triangles[node[2]]
+            a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+            ab, ac = b-a, c-a
+            normal = np.cross(ab, ac)
+            nn = np.einsum('ij,ij->i', normal, normal)
+            _require(np.all(nn > 1e-28), 'Independent geometry QA found a degenerate triangle')
+            ap = points[ids, None, :]-a
+            signed = np.einsum('kij,ij->ki', ap, normal)
+            projected = ap-normal[None, :, :]*(signed/nn)[:, :, None]
+            d00 = np.einsum('ij,ij->i', ab, ab)
+            d01 = np.einsum('ij,ij->i', ab, ac)
+            d11 = np.einsum('ij,ij->i', ac, ac)
+            d20 = np.einsum('kij,ij->ki', projected, ab)
+            d21 = np.einsum('kij,ij->ki', projected, ac)
+            v, w = (d11*d20-d01*d21)/nn, (d00*d21-d01*d20)/nn
+            inside = (v >= -1e-12) & (w >= -1e-12) & (v+w <= 1+1e-12)
+            distances = np.where(inside, signed**2/nn, np.inf)
+            for start, end in ((a, b), (b, c), (c, a)):
+                edge = end-start
+                q = points[ids, None, :]-start
+                t = np.clip(np.einsum('kij,ij->ki', q, edge)/np.einsum('ij,ij->i', edge, edge), 0, 1)
+                delta = q-edge[None, :, :]*t[:, :, None]
+                distances = np.minimum(distances, np.einsum('kij,kij->ki', delta, delta))
+            best[ids] = np.minimum(best[ids], distances.min(1))
+        return np.sqrt(np.maximum(0, best))
+
 
 def _surface_samples(triangles, maximum=128):
     # Fixed selection and barycentric samples make repeated runs reproducible.
@@ -488,7 +536,7 @@ def _independent_surface_check(before, after, parameters):
         tree=_TriangleTree(target)
         samples=_surface_samples(source)
         sample_count+=len(samples)
-        maximum=max(maximum,max(tree.distance(p) for p in samples))
+        maximum=max(maximum,float(tree.distances(samples).max()))
     if maximum>limit:
         errors.append('sampled_surface_error')
     return {'passed':not errors,'errors':errors,'sampled_max_distance_m':maximum,
@@ -497,16 +545,21 @@ def _independent_surface_check(before, after, parameters):
             'method':'deterministic bidirectional surface samples with float64 exact point-to-triangle distances; not a strict global Hausdorff bound'}
 
 
-def _simplify(stage, paths, parameters, worker, coincident):
+def _textured_materials(stage):
+    return {str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdShade.Material)
+            and any(a.GetTypeName() in (Sdf.ValueTypeNames.Asset, Sdf.ValueTypeNames.AssetArray) and a.Get()
+                    for c in _shading_network(stage, UsdShade.Material(p)).values() for a in c.GetAttributes())}
+
+
+def _simplify(stage, paths, parameters, worker, coincident, textured=None):
     from ._meshopt import read_mesh, simplify_group
     from ._side_pairs import align_pair
     ratio = float(parameters.get('ratio', 0.5))
     error = float(parameters.get('max_error_m', 0.001))
     _require(math.isfinite(ratio) and 0 < ratio <= 1, 'ratio must be in (0,1]')
     _require(math.isfinite(error) and 0 < error <= 0.01, 'max_error_m must be in (0,0.01]')
-    textured = {str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdShade.Material)
-                and any(a.GetTypeName() in (Sdf.ValueTypeNames.Asset,Sdf.ValueTypeNames.AssetArray) and a.Get()
-                        for c in _shading_network(stage,UsdShade.Material(p)).values() for a in c.GetAttributes())}
+    if textured is None:
+        textured = _textured_materials(stage)
     pairs = parameters.get('side_pairs', [])
     pair_map = {}
     for pair in pairs:
@@ -593,8 +646,12 @@ def _prune_unused_materials(stage):
     removed = []
     incoming = [(str(p.GetPath()), str(c)) for p in stage.Traverse()
                 for a in p.GetAttributes() for c in a.GetConnections()]
-    for prim in list(stage.Traverse()):
-        if prim.IsA(UsdShade.Material) and str(prim.GetPath()) not in used:
+    # Snapshot only material paths: deleting a material invalidates its shader
+    # descendants, which must not later be inspected through stale Prim handles.
+    material_paths = [str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdShade.Material)]
+    for material_path in material_paths:
+        prim = stage.GetPrimAtPath(material_path)
+        if prim and material_path not in used:
             removed.append(str(prim.GetPath()))
             parent_path=prim.GetPath()
             external={target for source,target in incoming
@@ -713,7 +770,12 @@ def apply_plan(source_usd: Path, output_usd: Path, manifest: dict, plan: dict) -
             _require(Sdf.Path(path).HasPrefix(Sdf.Path(obj['prim_path'])), 'Mesh is outside its object root')
             owners[path] = obj['object_id']
     _require(set(owners) == set(current), 'Manifest must cover every mesh exactly once')
-    worker, records, coincident = None, [], None
+    # Maintain exact counts for affected meshes. Re-scanning millions of faces
+    # twice per action makes explicit large-scene cleanup needlessly quadratic.
+    counts_by_path = {path: int(np.maximum(np.asarray(mesh.GetFaceVertexCountsAttr().Get(), np.int64)-2, 0).sum())
+                      for path, mesh in current.items()}
+    total_triangles = sum(counts_by_path.values())
+    worker, records, coincident, textured = None, [], None, None
     try:
         for ordinal, action in enumerate(plan['actions']):
             kind = action.get('action')
@@ -723,7 +785,7 @@ def apply_plan(source_usd: Path, output_usd: Path, manifest: dict, plan: dict) -
             if kind in ('keep', 'request_review'):
                 records.append({'action': kind, 'object_id': action.get('object_id'), 'reason': action['reason']})
                 continue
-            before = _triangle_count(stage)
+            before = total_triangles
             obj, paths = None, None
             if kind != 'strip_text_material':
                 obj = objects.get(action.get('object_id'))
@@ -751,6 +813,7 @@ def apply_plan(source_usd: Path, output_usd: Path, manifest: dict, plan: dict) -
             elif kind == 'strip_text_material':
                 _require(parameters.get('confirmed') is True, 'Text material removal requires confirmed=true')
                 result = _strip_material(stage, action.get('material_path', ''), parameters)
+                textured = None
             elif kind == 'repair_coplanar_region':
                 # An explicit floor repair may reshape structural surfaces, but
                 # must not cut a task object, desk support, landmark or obstacle.
@@ -772,16 +835,28 @@ def apply_plan(source_usd: Path, output_usd: Path, manifest: dict, plan: dict) -
                     worker = Worker()
                 if coincident is None:
                     coincident = _coincident_meshes(stage)
-                result = _simplify(stage, paths, parameters, worker, coincident)
+                if textured is None:
+                    textured = _textured_materials(stage)
+                result = _simplify(stage, paths, parameters, worker, coincident, textured)
             else:
                 raise ValueError('Unsupported action: ' + str(kind))
+            if paths is not None:
+                affected = set(paths) | set(obj.get('mesh_paths', []))
+                for path in affected:
+                    total_triangles -= counts_by_path.pop(path, 0)
+                    prim = stage.GetPrimAtPath(path)
+                    if prim and prim.IsA(UsdGeom.Mesh):
+                        count = int(np.maximum(np.asarray(UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get(), np.int64)-2, 0).sum())
+                        counts_by_path[path] = count
+                        total_triangles += count
             records.append({'ordinal': ordinal, 'action': kind, 'object_id': action.get('object_id'),
                             'reason': action['reason'], 'before_triangles': before,
-                            'after_triangles': _triangle_count(stage), **result})
+                            'after_triangles': total_triangles, **result})
         pruned = _prune_unused_materials(stage)
         output.parent.mkdir(parents=True, exist_ok=True)
         _rebase_assets(stage, source, output)
         validation = _validate_stage(stage)
+        _require(validation['triangles'] == total_triangles, 'Incremental triangle counts differ from final geometry')
         fd, tmp_name = tempfile.mkstemp(prefix='.geometry-', suffix='.usdc', dir=output.parent)
         os.close(fd)
         temporary = Path(tmp_name)

@@ -314,7 +314,7 @@ def validate_delivery(folder: Path) -> dict:
     from pathlib import PurePosixPath
     import zipfile
     from pxr import Sdf, Usd, UsdGeom, UsdShade
-    from .delivery import BRIDGE_LIMIT, _asset_values, _metadata, _stage_signature, _validate_scene, render_meshes
+    from .delivery import BRIDGE_LIMIT, _asset_values, _metadata, _mesh_descendants, _stage_signature, _validate_scene, render_meshes
 
     r = Review()
     folder = Path(folder).resolve()
@@ -412,13 +412,14 @@ def validate_delivery(folder: Path) -> dict:
         assigned = [path for paths in mapping.values() for path in paths]
         r.check(len(assigned) == len(set(assigned)) and set(assigned) == set(meshes), "report.object_mesh_paths", "must cover every render mesh exactly once")
         products = {product["id"]: product for product in metadata["products"]}
+        descendant_index = _mesh_descendants(meshes)
         scene_objects = []
         for obj in bridge["objects"]:
             path = obj["prim_path"]
             prim = packed.GetPrimAtPath(path)
             r.check(bool(prim), path, "unknown object prim path")
             own = mapping.get(obj["object_id"], [])
-            r.check(set(own) == {m for m in meshes if Sdf.Path(m).HasPrefix(Sdf.Path(path))}, path, "mesh paths do not match object descendants")
+            r.check(set(own) == descendant_index.get(path, set()), path, "mesh paths do not match object descendants")
             source = products[obj["object_id"]]
             scene_objects.append({**obj, "mesh_paths": own, "name": source["name"], "category": source["type"]})
         if r.errors:

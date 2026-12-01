@@ -89,8 +89,4 @@ def create_demo(directory: str | Path):
     job = {"source": "demo.usdc", "scene_id": "demo", "category": "演示", "project": "项目1",
            "output_root": "delivery", "scene_spec": "scene-spec.json", "plan": "reviewed-plan.json", "allow_incomplete": False}
     write_json(directory/"job.json", job)
-    model_job = dict(job)
-    model_job.pop("plan")
-    model_job.update(project="项目2", allow_incomplete=True, simplify=False, max_model_calls=12)
-    write_json(directory/"model-job.json", model_job)
-    return {"source": str(source), "reviewed_job": str(directory/"job.json"), "model_job": str(directory/"model-job.json")}
+    return {"source": str(source), "reviewed_job": str(directory/"job.json")}

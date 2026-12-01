@@ -258,6 +258,18 @@ def _metadata(stage, scene: dict, package_file: str, root_member: str, archive_n
                         "resolved_texture_binding_count": sum(v is not None for m in materials for v in m["maps"].values())}}
 
 
+def _mesh_descendants(mesh_paths):
+    """Index exact prim ancestors once, retaining nested-root overlap evidence."""
+    descendants = {}
+    for path in mesh_paths:
+        ancestor = Sdf.Path(path)
+        while ancestor and ancestor != Sdf.Path.absoluteRootPath:
+            descendants.setdefault(str(ancestor), set()).add(path)
+            ancestor = ancestor.GetParentPath()
+        descendants.setdefault("/", set()).add(path)
+    return descendants
+
+
 def _validate_scene(stage, scene):
     meshes = render_meshes(stage)
     if not meshes:
@@ -270,6 +282,7 @@ def _validate_scene(stage, scene):
         raise ValueError("Delivery requires kilogram mass units")
     if not isinstance(scene.get("objects"), list) or not isinstance(scene.get("rooms", []), list):
         raise ValueError("Scene objects and rooms must be arrays")
+    descendant_index = _mesh_descendants(meshes)
     ids, roots, assigned = [], [], []
     room_ids = [r["room_id"] for r in scene.get("rooms", [])]
     if len(room_ids) != len(set(room_ids)):
@@ -288,7 +301,7 @@ def _validate_scene(stage, scene):
             raise ValueError(f"Object has no mesh_paths: {obj['object_id']}")
         if any(path not in meshes or not Sdf.Path(path).HasPrefix(root.GetPath()) for path in own):
             raise ValueError(f"Object contains unknown, hidden or unrelated mesh: {obj['object_id']}")
-        descendants = {path for path in meshes if Sdf.Path(path).HasPrefix(root.GetPath())}
+        descendants = descendant_index.get(str(root.GetPath()), set())
         if set(own) != descendants:
             raise ValueError(f"Object root must own all its render descendants: {obj['object_id']}")
         assigned.extend(own)

@@ -65,7 +65,8 @@ def test_launcher_runs_actual_cli_without_provider_credentials(tmp_path, monkeyp
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     monkeypatch.delenv('OPENAI_BASE_URL', raising=False)
     launcher = ROOT/'skills/su-usd-pipeline/scripts/run_pipeline.py'
-    result = subprocess.run([sys.executable, str(launcher), '--env', str(tmp_path/'absent.env'), 'doctor'],
+    result = subprocess.run([sys.executable, str(launcher), '--no-env', 'doctor'],
                             cwd=ROOT, capture_output=True, text=True, encoding='utf-8')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert '"model_configured": false' in result.stdout
+    assert '"workflow": "codex_reviewed_plan"' in result.stdout
+    assert '"environment_files": "not_read"' in result.stdout

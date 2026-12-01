@@ -13,20 +13,15 @@
   "output_root": "../交付模型",
   "scene_spec": "scene-spec.json",
   "plan": "plan.json",
-  "allow_incomplete": false,
-  "strip_text": true,
-  "simplify": true,
-  "roof_mode": "review",
-  "max_model_calls": 128,
-  "max_preview_faces": 12000
+  "allow_incomplete": false
 }
 ```
 
-省略 `plan` 时 Agent 调用模型；提供计划时完全离线执行，适合 Skill 或审阅后重放。`source` 可为 SKP，并设置 `sdk_path` 或环境变量 `SKETCHUP_SDK_DIR`。分步审阅推荐先单独导入 USD。
+`plan` 必填，缺少计划会在导入和创建输出之前拒绝执行。`source` 可为 SKP，并设置 `sdk_path` 或进程环境变量 `SKETCHUP_SDK_DIR`。分步审阅推荐先单独导入 USD。
 
-离线且无需读取凭据时，使用全局 `--no-env`：`python -m su_usd --no-env run job.json`。它禁用默认 `.env` 与任务 `env_file` 加载；任务仍须显式引用审阅计划以避免进入模型分支。
+所有命令默认离线执行，不读取 `.env`、不调用模型 API。`--no-env` 作为旧命令兼容参数保留；`--env`、`doctor --online` 和任务 `env_file` 已移除。旧任务中的 `strip_text`、`simplify`、`roof_mode`、`max_model_calls`、`max_preview_faces` 也不再接受：文字、减面和顶盖决策明确写入审阅计划。
 
-`scene_spec` 可省略；自动识别的扁平/混合对象可能需要补分组。`roof_mode=single_storey` 仅用于已明确无可行走上层的单层场景，仍需模型识别到独立顶盖；默认 `review` 保留疑点。`allow_incomplete=true` 允许带错误清单的草稿，不会把状态改成 complete。
+`scene_spec` 可省略；自动识别的扁平/混合对象可能需要补分组。只有明确不承担上层行走功能的顶盖才能列入移除动作。`allow_incomplete=true` 允许带错误清单的草稿，不会把状态改成 complete。
 
 `run` 不逐个请求批准。不确定项集中记录，默认阻止完整交付。未知字段、错误ID、过期指纹和保护对象误删均拒绝执行。返回码：完整资产/命令完成为 `0`，失败为 `1`，未完成交付为 `2`。
 
@@ -39,6 +34,8 @@
 ## 计划契约
 
 最外层复制当前 manifest 的 `source_sha256`、`scene_fingerprint`，并提供 `actions`。外部贴图/图层也会校验，资源或分组变化后旧计划失效。每动作有 `reason`，参数放入 `parameters`。
+
+可用 `python -m su_usd plan manifest.json --out plan.json` 创建模板。模板的对象和贴图审计均为 `uncertain`，`needs_review` 明确待审；当前 Codex 会话完成实际审阅后再填写证据与动作。命令不会从名称或清单自动声称视觉检查通过。
 
 | action | 定位及参数 | 约束 |
 | --- | --- | --- |
@@ -54,13 +51,13 @@
 
 `ratio` 是目标保留比例，不是承诺；误差参数也不是严格全表面误差上界。工具执行独立抽样和关键边界检查，超差恢复原组。
 
-`semantic_objects` 可补角色、类别和英文语义，不能改ID/几何路径或解除原保护。`post_edit_semantic_objects` 记录改材质/代理/地面修复后重新确认的描述、外观和关系。Agent可在执行后重新描述；离线计划缺少更新则进入待审。
+`semantic_objects` 可补角色、类别和英文语义，不能改ID/几何路径或解除原保护。`post_edit_semantic_objects` 记录改材质/代理/地面修复后重新确认的描述、外观和关系。缺少所需更新时进入待审，执行器不调用外部模型补写。
 
 明确合法的叠层或高位水平面可用 `diagnostic_decisions` 记录保留证据：每项包含 `mesh_paths`（重叠面两路径或顶盖候选单路径）、`decision:"keep"`、`reason`。路径必须来自当前诊断，不能照搬其他场景编号。未解决的实际重叠或超出诊断预算不会被标为无问题。
 
 ## 文字审计
 
-覆盖各语言文字、数字、文字商标、水印、车牌、标签和细小印刷；普通条纹或无字图标不等同文字。自动模式追踪材质连接，包括共享外部着色节点。大纹理按原分辨率重叠分块，透明图在明暗背景检查，按内容哈希去重。
+覆盖源模型各语言文字、数字、文字商标、水印、车牌、标签和细小印刷；普通条纹或无字图标不等同文字。清单追踪材质连接，包括共享外部着色节点。大纹理按原分辨率重叠分块，透明图在明暗背景检查，按内容哈希去重。可用 `su_usd.review.texture_tiles` 生成本地审阅切片。
 
 必要物体上印字时移除含字纹理并换干净材质；独立字形删除；混在结构中的文字需先分离。当前不做图像局部修补。八方向几何预览主要覆盖外表面；抽样、遮挡内部及无法辨认的部位必须标明待审。
 
@@ -70,6 +67,8 @@ Skill 离线计划同样提供 `text_policy.enabled=true` 与实际审阅记录�
 - `audit.geometry[]`：`object_id`、`status`、`preview_complete`、`evidence`。只有实际检查完整时才填 true。
 
 缺失或不确定的审计不能完成交付。材质网络之外的资源会列为待定位，空数组不能绕过该检查。禁止为通过校验伪造“已审阅”。
+
+按新任务专门增加的物体编号和门牌不属于要删除的源广告文字。应在源文字清理后增加，并保留标识与对象/房间的唯一绑定、安装依据和可读性检查；未检查可读或可达时，不写成合格任务目标。
 
 ## 运行与交付记录
 
@@ -81,4 +80,4 @@ Skill 离线计划同样提供 `text_policy.enabled=true` 与实际审阅记录�
 
 静态、米制、Z-up、显式三角网格。SKP importer输出该格式；外部 USD 动画、原生实例化、复杂变换或不支持属性需先处理。SketchUp image entities、UV异常及精度问题明确报告。
 
-诊断、模型调用和预览均有预算，超限显示覆盖不足。大型校园、多层建筑和内部字形遮挡尚需审阅。完整仿真器接口、交互物理自动生成、图像局部去字、批次断点恢复仍属后续扩展，参见方案文档。
+诊断和预览均有预算，超限显示覆盖不足。大型校园、多层建筑和内部字形遮挡尚需审阅。目标仿真器接口、图像局部去字和批次断点恢复仍需专项验证；照明、相机、新增物品、同步 SKP 等扩展按各自报告确认，不能从本段推定已完成，参见场景处理原则。

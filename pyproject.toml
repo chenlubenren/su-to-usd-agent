@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "su-to-usd-agent"
-version = "0.1.0"
-description = "SketchUp to OpenUSD scene cleanup and validated delivery pipeline"
+version = "0.2.0"
+description = "Codex-reviewed SketchUp to OpenUSD cleanup and validated delivery tools"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24,<3", "Pillow>=10.1", "usd-core>=24.11", "shapely>=2.1,<3"]
 

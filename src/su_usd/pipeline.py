@@ -6,9 +6,7 @@ import os
 from pathlib import Path
 import uuid
 
-from .client import ModelClient
 from .common import folder_name, identifier, read_json, sha256, write_json
-from .planner import generate_plan
 from .scene import HARD_ROLES, inspect_scene, retained_scene, verify_dependencies
 
 ALLOWED_ACTIONS = {"keep", "remove_object", "remove_roof_part", "remove_text_geometry", "strip_text_material",
@@ -104,7 +102,7 @@ def text_audit_errors(manifest, plan):
     return sorted(set(errors))
 
 
-def _final_semantics(manifest, scene, plan, processed, work, client):
+def _final_semantics(manifest, scene, plan):
     changed_materials = {a.get("material_path") for a in plan["actions"] if a["action"] == "strip_text_material"}
     changed_ids = {a.get("object_id") for a in plan["actions"] if a["action"] in {"replace_proxy", "repair_coplanar_region", "remove_roof_part"}}
     changed_ids |= {o["object_id"] for o in manifest["objects"] if changed_materials.intersection(o["material_paths"])}
@@ -120,9 +118,6 @@ def _final_semantics(manifest, scene, plan, processed, work, client):
         if obj["object_id"] not in changed_ids:
             continue
         update = reviewed.get(obj["object_id"])
-        if update is None and client is not None:
-            from .planner import describe_final_object
-            update = describe_final_object(client, processed, obj, work/"final-views")
         if not update or not update.get("description"):
             issues.append("Post-edit semantics require review: " + obj["object_id"])
             continue
@@ -135,7 +130,7 @@ def _final_semantics(manifest, scene, plan, processed, work, client):
     return issues
 
 
-def run_job(job_path: str | Path, *, client=None):
+def run_job(job_path: str | Path):
     from .delivery import build_delivery
     from .geometry import apply_plan
     from .importer import import_skp
@@ -143,16 +138,16 @@ def run_job(job_path: str | Path, *, client=None):
     job_path = Path(job_path).resolve()
     job = read_json(job_path)
     allowed = {"source", "scene_id", "category", "project", "output_root", "sdk_path", "scene_spec", "plan",
-               "allow_incomplete", "strip_text", "simplify", "max_model_calls", "max_preview_faces", "env_file", "roof_mode"}
+               "allow_incomplete"}
     if set(job) - allowed:
         raise ValueError("Unknown job fields: " + ", ".join(sorted(set(job)-allowed)))
+    if not isinstance(job.get("plan"), str) or not job["plan"].strip():
+        raise ValueError("An explicit reviewed plan is required; create and review a plan before running")
     def resolve(value):
         path = Path(value)
         return path.resolve() if path.is_absolute() else (job_path.parent/path).resolve()
     source = resolve(job["source"])
     scene_id = identifier(job["scene_id"], "scene_id")
-    if job.get("roof_mode", "review") not in {"review", "single_storey"}:
-        raise ValueError("roof_mode must be review or single_storey")
     category = folder_name(job["category"])
     project = folder_name(job["project"])
     output_root = resolve(job.get("output_root", "outputs"))
@@ -185,13 +180,7 @@ def run_job(job_path: str | Path, *, client=None):
         write_json(work/"manifest.json", manifest)
         state["stage"] = "plan"
         write_json(work/"run.json", state)
-        if job.get("plan"):
-            plan = read_json(resolve(job["plan"]))
-        else:
-            client = client or ModelClient(max_calls=int(job.get("max_model_calls", 128)))
-            plan = generate_plan(manifest, client, work, strip_text=job.get("strip_text", True),
-                                 simplify=job.get("simplify", True), max_preview_faces=int(job.get("max_preview_faces", 12000)),
-                                 roof_mode=job.get("roof_mode", "review"))
+        plan = read_json(resolve(job["plan"]))
         validate_plan(manifest, plan)
         write_json(work/"plan.json", plan)
         working_manifest = copy.deepcopy(manifest)
@@ -210,7 +199,7 @@ def run_job(job_path: str | Path, *, client=None):
         if changes.get("objects"):
             working_manifest["objects"] = changes["objects"]
         scene = retained_scene(working_manifest, processed, plan.get("semantic_objects"), plan.get("rooms"))
-        semantic_review = _final_semantics(manifest, scene, plan, processed, work, client)
+        semantic_review = _final_semantics(manifest, scene, plan)
         # Validate final mesh coverage and references before exporting metadata.
         final_manifest = inspect_scene(processed, scene_id, category, scene["objects"], scene["rooms"])
         final_diagnostics = diagnose_scene(processed, final_manifest)
@@ -232,7 +221,7 @@ def run_job(job_path: str | Path, *, client=None):
         if exported_semantics.get("build_status") != "complete" and not issues:
             issues.append("Semantic delivery is incomplete")
         qa = {"schema_version": 1, "scene_id": scene_id, "status": "needs_review" if issues else "passed",
-              "text_policy": {"enabled": job.get("strip_text", True), "issues": text_audit_errors(manifest, plan)},
+              "text_policy": {"enabled": plan.get("text_policy", {}).get("enabled") is True, "issues": text_audit_errors(manifest, plan)},
               "needs_review": issues, "source_unchanged": sha256(source) == state["source_sha256"],
               "simulation": {"status": "not_run", "reason": "Target simulator and task-specific robot parameters are not configured"},
               "package": {k:v for k,v in package.items() if k != "destination"}}

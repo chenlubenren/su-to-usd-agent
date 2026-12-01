@@ -28,23 +28,6 @@ def digest_json(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
-def load_env(path: str | Path) -> None:
-    """Read literal KEY=VALUE entries; never expand shell expressions."""
-    path = Path(path)
-    if not path.is_file():
-        return
-    for raw in path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
-            raise ValueError("Invalid environment entry")
-        key, value = line.split("=", 1)
-        if not key.replace("_", "").isalnum():
-            raise ValueError("Invalid environment variable name")
-        os.environ.setdefault(key, value.strip().strip("\"'"))
-
-
 def identifier(value: str, label="identifier") -> str:
     import re
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):

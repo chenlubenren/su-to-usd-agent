@@ -9,17 +9,15 @@ from pathlib import Path
 import shutil
 import sys
 
-from .common import load_env, read_json, write_json
+from .common import read_json, write_json
 
 
 def parser():
     result = argparse.ArgumentParser(prog="su-usd")
-    result.add_argument("--env", default=".env", help="Local environment file; never published")
-    result.add_argument("--no-env", action="store_true", help="Do not read any .env file, including job env_file")
+    result.add_argument("--no-env", action="store_true", help="Compatibility flag; environment files are never read")
     sub = result.add_subparsers(dest="command", required=True)
-    doctor = sub.add_parser("doctor", help="Check local dependencies; --online tests model JSON")
-    doctor.add_argument("--online", action="store_true")
-    demo = sub.add_parser("demo", help="Generate a tiny scene, text fixtures and reviewed/model jobs")
+    sub.add_parser("doctor", help="Check local conversion dependencies")
+    demo = sub.add_parser("demo", help="Generate a tiny scene, text fixtures and a reviewed job")
     demo.add_argument("--directory", default="data/demo")
     imp = sub.add_parser("import", help="Convert SKP using local SketchUp SDK")
     imp.add_argument("source"); imp.add_argument("output"); imp.add_argument("--sdk-path")
@@ -27,10 +25,9 @@ def parser():
     scan.add_argument("source"); scan.add_argument("--out", required=True)
     scan.add_argument("--scene-id", default="scene"); scan.add_argument("--category", default="未分类")
     scan.add_argument("--scene-spec", help="Reviewed object grouping and semantic roles")
-    plan = sub.add_parser("plan", help="Generate an auditable model plan without editing the scene")
+    plan = sub.add_parser("plan", help="Create an unreviewed plan template for the current Codex session")
     plan.add_argument("manifest"); plan.add_argument("--out", required=True)
-    plan.add_argument("--max-calls", type=int, default=128); plan.add_argument("--simplify", action="store_true")
-    run = sub.add_parser("run", help="Import, plan, clean and export a standard delivery")
+    run = sub.add_parser("run", help="Execute an explicitly reviewed plan and export a standard delivery")
     run.add_argument("job")
     val = sub.add_parser("validate", help="Recheck a delivered project's JSON, USDZ and hashes")
     val.add_argument("folder")
@@ -40,16 +37,11 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if not args.no_env:
-            load_env(args.env)
         if args.command == "doctor":
             required = {name: bool(importlib.util.find_spec(name)) for name in ("pxr", "numpy", "PIL", "shapely")}
             result = {"python": sys.version.split()[0], "dependencies": required, "node": bool(shutil.which("node")),
                       "sdk_configured": bool(os.environ.get("SKETCHUP_SDK_DIR")),
-                      "model_configured": bool(os.environ.get("OPENAI_API_KEY") and os.environ.get("OPENAI_BASE_URL"))}
-            if args.online:
-                from .client import ModelClient
-                result["model_probe"] = ModelClient(max_calls=1).probe()
+                      "workflow": "codex_reviewed_plan", "environment_files": "not_read"}
             code = 0 if all(required.values()) else 1
         elif args.command == "demo":
             from .demo import create_demo
@@ -70,17 +62,13 @@ def main(argv=None):
             result = {"manifest": str(Path(args.out).resolve()), "diagnostics": str(diagnostics_path), "objects": len(result["objects"]), "meshes": result["mesh_count"]}
             code = 0
         elif args.command == "plan":
-            from .client import ModelClient
-            from .planner import generate_plan
-            result = generate_plan(read_json(args.manifest), ModelClient(max_calls=args.max_calls), Path(args.out).parent, simplify=args.simplify)
+            from .review import create_review_plan
+            result = create_review_plan(read_json(args.manifest))
             write_json(args.out, result)
             result = {"plan": str(Path(args.out).resolve()), "actions": len(result["actions"]), "needs_review": result["needs_review"]}
             code = 0
         elif args.command == "run":
             from .pipeline import run_job
-            job = read_json(args.job)
-            if job.get("env_file") and not args.no_env:
-                load_env(Path(args.job).resolve().parent / job["env_file"])
             result = run_job(args.job)
             code = 0 if result["status"] == "passed" else 2
         else:
@@ -90,7 +78,6 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return code
     except Exception as error:
-        # Client exceptions deliberately omit remote body/headers and API keys.
         print(json.dumps({"status": "failed", "error": str(error), "type": type(error).__name__}, ensure_ascii=False), file=sys.stderr)
         return 1
 

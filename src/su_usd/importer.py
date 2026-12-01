@@ -38,10 +38,16 @@ def _attribute(prim, name, value, kind=Sdf.ValueTypeNames.String):
     prim.CreateAttribute(name, kind, custom=True).Set(value)
 
 
-def _mesh_signature(points, indices, normals, uv):
+def _mesh_signature(*arrays):
     digest = hashlib.sha256()
-    for values in (points, indices, normals, uv):
+    for values in arrays:
         array = np.ascontiguousarray(values)
+        # USD's constant-array encoding may normalize IEEE negative zero. It is
+        # numerically identical, including for position/UV/normal comparison.
+        # Canonicalize only exact zero; nonzero floats remain byte-exact.
+        if array.dtype.kind == 'f' and np.any(np.signbit(array) & (array == 0)):
+            array = array.copy()
+            array[array == 0] = 0
         digest.update(str(array.dtype).encode())
         digest.update(str(array.shape).encode())
         digest.update(array.tobytes())
@@ -274,7 +280,9 @@ class _Importer:
             self.objects.append({'prim_path': mesh_path, 'object_path': direct_path, 'source_path': names,
                                  'instance_path': instance_ids, 'side': side, 'triangles': len(indices) // 3,
                                  'material': chunks[0][-1]['prim_path'],
-                                 'attribute_signature': _mesh_signature(vertices, indices, normals, uv)})
+                                 'attribute_signature': _mesh_signature(vertices, indices, normals, uv),
+                                 'component_signatures': {key: _mesh_signature(value) for key, value in
+                                                          [('points', vertices), ('indices', indices), ('normals', normals), ('uv', uv)]}})
             self.stats['triangles'] += len(indices) // 3
             self.stats['meshes'] += 1
 
@@ -421,7 +429,11 @@ def import_skp(source: Path, output: Path, *, sdk_path: Path | None = None, work
                 uv = np.asarray(UsdGeom.PrimvarsAPI(mesh).GetPrimvar('st').Get(), np.float32)
                 record = expected_meshes[str(prim.GetPath())]
                 if _mesh_signature(points, indices, normals, uv) != record['attribute_signature']:
-                    raise ValueError('Reopened USD attributes differ from the SDK-derived mesh.')
+                    actual = {key: _mesh_signature(value) for key, value in
+                              [('points', points), ('indices', indices), ('normals', normals), ('uv', uv)]}
+                    different = [key for key in actual if actual[key] != record['component_signatures'][key]]
+                    raise ValueError('Reopened USD attributes differ from the SDK-derived mesh: '
+                                     + str(prim.GetPath()) + ' components=' + ','.join(different))
                 if str(UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0].GetPath()) != record['material']:
                     raise ValueError('Reopened USD material binding differs from the source.')
                 actual_meshes.add(str(prim.GetPath()))

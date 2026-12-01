@@ -8,12 +8,31 @@ import pytest
 from PIL import Image
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
-from su_usd.delivery import build_delivery
+from su_usd.delivery import build_delivery, _mesh_descendants, _validate_scene
 from su_usd.validation import validate_delivery
 
 
 def _hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_mesh_descendants_preserves_nested_and_lexical_boundaries():
+    paths = ["/World/Table/mesh", "/World/Table/Drawer/mesh", "/World/Table2/mesh"]
+    index = _mesh_descendants(paths)
+    assert index["/World/Table"] == set(paths[:2])
+    assert index["/World/Table/Drawer"] == {paths[1]}
+    assert index[paths[0]] == {paths[0]}
+    assert index["/"] == set(paths)
+
+
+def test_nested_object_roots_still_reject_duplicate_mesh_ownership(scene_source):
+    source, scene = scene_source
+    stage = Usd.Stage.Open(str(source))
+    nested = copy.deepcopy(scene["objects"][0])
+    nested.update(object_id="nested_mesh", prim_path=nested["mesh_paths"][0])
+    scene["objects"].append(nested)
+    with pytest.raises(ValueError, match="exactly cover render meshes once"):
+        _validate_scene(stage, scene)
 
 
 @pytest.fixture
