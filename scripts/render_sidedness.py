@@ -59,7 +59,7 @@ def _clone_shader(source,target,prefix,back=False):
     return result
 
 
-def _consolidate_parent_pairs(meshes,double_sided):
+def _consolidate_parent_pairs(meshes,double_sided,source_proofs):
     groups=defaultdict(list)
     for obj in meshes:
         if double_sided[obj]:continue
@@ -99,7 +99,9 @@ def _consolidate_parent_pairs(meshes,double_sided):
                     # error 0.00036 on unchanged USD faces). Exact coordinate
                     # and opposite-winding keys remain mandatory; 0.001 only
                     # accommodates that small imported-normal quantization.
-                    if not np.allclose(datas[ao][1][ai],-normals[fi][border],atol=1e-3,rtol=0):continue
+                    ap=source_proofs.get(ao);bp=source_proofs.get(obj)
+                    proven=ap is not None and bp is not None and ap[ai]>0 and ap[ai]==bp[fi]
+                    if not proven and not np.allclose(datas[ao][1][ai],-normals[fi][border],atol=1e-3,rtol=0):continue
                     faces[reverse].pop(oi)
                     pairs.append((ao,ai,obj,fi,border));used[ao].add(ai);used[obj].add(fi)
                     matched=True;break
@@ -121,12 +123,13 @@ def _consolidate_parent_pairs(meshes,double_sided):
             if len(keep):
                 replacement=_write(obj.name+'_remaining',data[0][keep],data[1][keep],{k:v[keep] for k,v in data[2].items()},data[3][keep],[s.material for s in obj.material_slots],parent,obj.matrix_local.copy())
                 new_objects.append(replacement);modified.append(replacement)
+                if obj in source_proofs:source_proofs[replacement]=source_proofs[obj][keep]
             remove_objects.append(obj)
     if remove_objects:bpy.data.batch_remove(ids=remove_objects)
     return {'paired_triangles':pair_count,'material_pairs':len(paired_materials),'new_objects':new_objects,'single_sided_remaining':modified}
 
 
-def _consolidate_residual_pairs(meshes):
+def _consolidate_residual_pairs(meshes,source_proofs):
     """Pair leftover single sides across parents and inside one mesh.
 
     Equal world transforms imply equal local coordinate frames even when the
@@ -155,7 +158,8 @@ def _consolidate_residual_pairs(meshes):
         if not objects:continue
         offsets=np.r_[0,np.cumsum([len(datas[o][0]) for o in objects])]
         xyz=np.concatenate([datas[o][0] for o in objects]);ns=np.concatenate([datas[o][1] for o in objects])
-        matches=exact_opposite_pairs(xyz,ns)
+        ids=np.concatenate([source_proofs.get(o,np.zeros(len(datas[o][0]),dtype=np.int64)) for o in objects])
+        matches=exact_opposite_pairs(xyz,ns,proof_ids=ids)
         del xyz,ns
         if not matches:continue
         used=defaultdict(set);points=[];normals=[];uv_front=[];uv_back=[];indices=[];materials=[];slots={}
@@ -182,6 +186,7 @@ def _consolidate_residual_pairs(meshes):
                     {k:v[keep] for k,v in data[2].items()},data[3][keep],
                     [s.material for s in obj.material_slots],obj.parent,obj.matrix_local.copy())
                 new_objects.append(replacement);remaining.append(replacement)
+                if obj in source_proofs:source_proofs[replacement]=source_proofs[obj][keep]
             remove_objects.append(obj)
     removed=set(remove_objects)
     remaining.extend(o for o in meshes if o not in removed)
@@ -190,14 +195,15 @@ def _consolidate_residual_pairs(meshes):
             'new_objects':new_objects,'single_sided_remaining':remaining}
 
 
-def consolidate_exact_pairs(meshes,double_sided):
-    first=_consolidate_parent_pairs(meshes,double_sided)
+def consolidate_exact_pairs(meshes,double_sided,source_proofs=None):
+    source_proofs=dict(source_proofs or {})
+    first=_consolidate_parent_pairs(meshes,double_sided,source_proofs)
     bpy.context.view_layer.update()  # Resolve new remainder objects' world transforms.
     created=set(first['new_objects']);unpaired=set(first['single_sided_remaining'])
     alive=list(bpy.context.scene.objects)
     singles=[o for o in alive if o.type=='MESH' and
              (o in unpaired or (o not in created and o in double_sided and not double_sided[o]))]
-    second=_consolidate_residual_pairs(singles)
+    second=_consolidate_residual_pairs(singles,source_proofs)
     alive=set(bpy.context.scene.objects)
     return {'paired_triangles':first['paired_triangles']+second['paired_triangles'],
             'parent_paired_triangles':first['paired_triangles'],

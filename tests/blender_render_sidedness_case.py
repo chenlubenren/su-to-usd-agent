@@ -57,3 +57,33 @@ assert len(report['single_sided_remaining'])==1
 assert len(report['single_sided_remaining'][0].data.polygons)==1
 assert report['single_sided_remaining'][0].parent==p
 print('PASS: cross-parent and same-mesh exact reverse pairs; world transforms, distinct side materials, corner UVs, and unmatched faces preserved',flush=True)
+
+# A first pass removes one face and rewrites its neighbor. The neighbor's
+# source pair ID must survive that rewrite despite unusable Blender normals.
+bpy.ops.wm.read_factory_settings(use_empty=True)
+p=parent('local',2);q=parent('other',2);r=parent('different transform',20)
+f=material('front',(1,0,0));b=material('back',(0,0,1))
+shift=np.array([4,0,0]);wrong=np.tile([.2,0,-.98],(3,1))
+a=_write('two fronts',np.array([tri,tri+shift]),np.array([normal,normal]),
+         {'st':np.array([uv,uv])},[0,0],[f],p,Matrix.Identity(4))
+c=_write('parent back',np.array([tri[[0,2,1]]]),np.array([-normal]),
+         {'st':np.array([bu[[0,2,1]]])},[0],[b],p,Matrix.Identity(4))
+d=_write('quantized back',np.array([tri[[0,2,1]]+shift]),np.array([wrong]),
+         {'st':np.array([bu[[0,2,1]]])},[0],[b],q,Matrix.Identity(4))
+e=_write('wrong world',np.array([tri[[0,2,1]]+shift]),np.array([wrong]),
+         {'st':np.array([bu[[0,2,1]]])},[0],[b],r,Matrix.Identity(4))
+bpy.context.view_layer.update()
+report=consolidate_exact_pairs([a,c,d,e],{o:False for o in (a,c,d,e)},
+                              {a:np.array([1,2]),c:np.array([1]),d:np.array([2]),e:np.array([2])})
+assert report['parent_paired_triangles']==1
+assert report['residual_paired_triangles']==1
+assert report['paired_triangles']==2
+assert report['single_sided_remaining']==[e]
+paired=next(o for o in report['new_objects'] if o.name.startswith('USD_exact_residual_sides'))
+vertices=np.array([v.co[:] for v in paired.data.vertices])
+positive=np.cross(vertices[1]-vertices[0],vertices[2]-vertices[0])[2]>0
+for name,expected in [('st',uv if positive else bu[[0,2,1]]),
+                      ('su_back_st',bu if positive else uv[[0,2,1]])]:
+    actual=np.array([v.uv[:] for v in paired.data.uv_layers[name].data])
+    np.testing.assert_array_equal(actual,expected)
+print('PASS: source pair IDs survive remainder rewriting; shifted world stays unpaired; side UVs retained',flush=True)

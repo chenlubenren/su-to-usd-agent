@@ -2,17 +2,24 @@
 import numpy as np
 
 
-def exact_opposite_pairs(xyz, normals):
+def exact_opposite_pairs(xyz, normals, proof_ids=None, normal_atol=1e-3):
     """Return (first face, second face, second corner order), without tolerance on positions.
 
     The arrays share one coordinate frame. Only opposite winding and opposite
-    corner normals match. Sorted NumPy keys bound indexing memory for large
+    corner normals match, or both faces carry the same verified source pair ID.
+    Source IDs are bound to unchanged mesh topology before use and never bypass
+    exact coordinates, opposite winding, finite data, or one-use matching.
+    Sorted NumPy keys bound indexing memory for large
     residual groups; Python work is limited to coincident-coordinate candidates.
     """
     xyz = np.asarray(xyz)
     normals = np.asarray(normals)
     if xyz.shape != normals.shape or xyz.ndim != 3 or xyz.shape[1:] != (3, 3):
         raise ValueError('Expected matching N x 3 x 3 triangles and corner normals')
+    if proof_ids is not None:
+        proof_ids = np.asarray(proof_ids)
+        if proof_ids.shape != (len(xyz),):
+            raise ValueError('Expected one source pair ID per triangle')
     if not len(xyz):
         return []
     order = np.lexsort((xyz[:, :, 2], xyz[:, :, 1], xyz[:, :, 0]), axis=1)
@@ -40,8 +47,10 @@ def exact_opposite_pairs(xyz, normals):
             for index, other in enumerate(pending):
                 if parity[face] == parity[other]:
                     continue
-                if not np.allclose(normals[other][order[other]],
-                                   -normals[face][order[face]], atol=1e-3, rtol=0):
+                proven = (proof_ids is not None and proof_ids[face] > 0 and
+                          proof_ids[face] == proof_ids[other])
+                if not proven and not np.allclose(normals[other][order[other]],
+                                   -normals[face][order[face]], atol=normal_atol, rtol=0):
                     continue
                 # Map each first-face corner to the matching second-face corner.
                 border = order[face][np.argsort(order[other])]

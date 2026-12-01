@@ -39,3 +39,22 @@ def test_multiple_exact_pairs_are_used_once_and_degenerates_are_rejected():
                 np.array([NORMAL,-NORMAL,NORMAL,-NORMAL,NORMAL,-NORMAL]))
     assert len(result)==2
     assert sorted(index for a,b,_ in result for index in (a,b))==[0,1,2,3]
+
+
+def test_verified_pair_ids_survive_normal_quantization_without_widening_geometry():
+    back=TRI[[0,2,1]]
+    altered=-NORMAL.copy();altered[0,0]=.003242
+    xyz=np.array([TRI,back]);normals=np.array([NORMAL,altered])
+    assert pair(xyz,normals)==[]
+    assert len(pair(xyz,normals,proof_ids=[42,42]))==1
+    assert pair(xyz,normals,proof_ids=[42,43])==[]
+    assert pair(xyz,normals,proof_ids=[0,0])==[]
+    for candidate in (back+[0,0,1e-10],TRI):
+        assert pair(np.array([TRI,candidate]),normals,proof_ids=[42,42])==[]
+
+
+def test_source_pair_proof_requires_exact_source_normals():
+    altered=-NORMAL.copy();altered[0,0]=1e-5
+    xyz=np.array([TRI,TRI[[0,2,1]]]);normals=np.array([NORMAL,altered])
+    assert len(pair(xyz,normals))==1
+    assert pair(xyz,normals,normal_atol=0)==[]

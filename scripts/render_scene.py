@@ -12,9 +12,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import bpy
+import numpy as np
 from mathutils import Vector
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from render_source_proofs import load_source_pair_proofs,bind_source_pair_proof
 
 p=argparse.ArgumentParser()
 p.add_argument('--source',required=True)
@@ -32,6 +37,9 @@ if not usd_python:raise RuntimeError('A Python interpreter with pxr is required 
 facts_code="""import json,sys
 from pxr import Usd,UsdGeom,UsdLux
 s=Usd.Stage.Open(sys.argv[1])
+sys.path.insert(0,sys.argv[3])
+from render_source_proofs import save_source_pair_proofs
+proof_report=save_source_pair_proofs(s,sys.argv[2])
 domes=[]
 for p in s.Traverse():
     if p.IsA(UsdLux.DomeLight):
@@ -39,11 +47,14 @@ for p in s.Traverse():
         texture=light.GetTextureFileAttr().Get()
         if not texture or not texture.path:
             domes.append({'path':str(p.GetPath()),'color':list(light.GetColorAttr().Get()),'intensity':light.GetIntensityAttr().Get(),'exposure':light.GetExposureAttr().Get()})
-print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'constant_domes':domes}))
+print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'default_prim':str(s.GetDefaultPrim().GetPath()) if s.GetDefaultPrim() else '', 'source_pair_proofs':proof_report,'constant_domes':domes}))
 """
-facts=subprocess.run([usd_python,'-c',facts_code,str(Path(a.source).resolve())],capture_output=True,text=True,encoding='utf-8')
-if facts.returncode:raise RuntimeError('USD sidedness inspection failed: '+facts.stderr[-1200:])
-usd_facts=json.loads(facts.stdout)
+with tempfile.TemporaryDirectory(prefix='usd-render-proofs-') as proof_directory:
+    proof_path=Path(proof_directory)/'pairs.npz'
+    facts=subprocess.run([usd_python,'-c',facts_code,str(Path(a.source).resolve()),str(proof_path),str(Path(__file__).resolve().parent)],capture_output=True,text=True,encoding='utf-8')
+    if facts.returncode:raise RuntimeError('USD sidedness inspection failed: '+facts.stderr[-1200:])
+    usd_facts=json.loads(facts.stdout)
+    source_pair_proofs=load_source_pair_proofs(proof_path)
 double_sided=usd_facts['sidedness']
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.wm.usd_import(filepath=str(Path(a.source).resolve()),merge_parent_xform=False)
@@ -69,18 +80,31 @@ for mat in bpy.data.materials:
 meshes=[o for o in s.objects if o.type=='MESH']
 # Cycles does not honor USD doubleSided=false on coincident front/back meshes.
 # Add a renderer-only transparent backface branch, preserving original USD data.
-single_materials={};single_count=0;object_sidedness={}
+single_materials={};single_count=0;object_sidedness={};object_proofs={};unbound_proofs=[]
 for obj in meshes:
     chain=[];node=obj
     while node is not None:
         # USD identifiers cannot contain dots; Blender adds .001 for duplicates.
         chain.append(node.name.split('.')[0]);node=node.parent
     path='/'+'/'.join(reversed(chain))
+    root_path=usd_facts['default_prim']+path
+    if path not in double_sided and root_path in double_sided:path=root_path
     if path not in double_sided:raise RuntimeError('Cannot bind Blender mesh to USD sidedness: '+path)
     object_sidedness[obj]=double_sided[path]
+    if path in source_pair_proofs:
+        mesh=obj.data
+        proof=None
+        if all(len(p.vertices)==3 for p in mesh.polygons):
+            points=np.empty(len(mesh.vertices)*3);mesh.vertices.foreach_get('co',points)
+            indices=np.empty(len(mesh.loops),dtype=np.int32);mesh.loops.foreach_get('vertex_index',indices)
+            xyz=points.reshape(-1,3)[indices].reshape(-1,3,3)
+            proof=bind_source_pair_proof(source_pair_proofs[path],xyz)
+        if proof is not None:object_proofs[obj]=proof
+        else:unbound_proofs.append(path)
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from render_sidedness import consolidate_exact_pairs
-pair_report=consolidate_exact_pairs(meshes,object_sidedness)
+proof_bound_meshes=len(object_proofs)
+pair_report=consolidate_exact_pairs(meshes,object_sidedness,object_proofs)
 meshes=[o for o in s.objects if o.type=='MESH']
 new_objects=set(pair_report['new_objects']);single_remaining=set(pair_report['single_sided_remaining'])
 for obj in meshes:
@@ -144,4 +168,4 @@ s.render.filepath=str(dest)
 bpy.ops.render.render(write_still=True)
 if hashlib.sha256(Path(a.source).read_bytes()).hexdigest()!=source_digest:
     raise RuntimeError('USD changed during rendering; preview must be regenerated')
-dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored','camera':cam.name,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'paired_triangles':pair_report['paired_triangles'],'sidedness':'Exact opposite coincident faces consolidated for renderer only, with separate side materials and UVs; unpaired single sides have transparent backfaces; Blender normal quantization tolerance 0.001; source unchanged','authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')
+dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored','camera':cam.name,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'paired_triangles':pair_report['paired_triangles'],'source_pair_proofs':{**usd_facts['source_pair_proofs'],'bound_meshes':proof_bound_meshes,'unbound_mesh_paths':unbound_proofs},'sidedness':'Renderer-only pairing keeps exact coincident positions, opposite winding, separate side materials and UVs. Unchanged imported meshes may use their unique source USD pair IDs when Blender quantizes corner normals. Source evidence requires identical transforms and exact opposite normals; unproven pairs retain the existing 0.001 normal tolerance. Source USD is unchanged.','authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')
