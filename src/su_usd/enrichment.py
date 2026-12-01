@@ -330,14 +330,16 @@ def enrich_stage(stage, objects, config):
                   'visual_readability': 'not_run', 'reachable_views': 'not_run',
                   'target_simulator_contact': 'not_run', 'navigation_and_manipulation': 'not_run'}}
     pale, dark = _material(stage, base + '/Materials/Plate', [.95,.95,.91]), _material(stage, base + '/Materials/Ink', [.025,.025,.025])
+    from .label_style import create_object_label, STYLE_DESCRIPTION
     for label, center, basis, size, path in prepared_labels:
         obj = by_id[label['object_id']]
-        meshes = _plate(stage, path, str(label['code']), center, basis, size, pale, dark)
+        meshes = create_object_label(stage, path, str(label['code']), center, basis, size)
         obj['mesh_paths'].extend(meshes)
         prim = stage.GetPrimAtPath(obj['prim_path'])
         prim.CreateAttribute('su_usd:publicCode', Sdf.ValueTypeNames.String, custom=True).Set(str(label['code']))
         report['labels'].append({**deepcopy(label), 'prim_path': path, 'mesh_paths': meshes,
-                                 'purpose': 'intentional_identity_code', 'readable': None, 'reachable': None})
+                                 'purpose': 'intentional_identity_code', 'style': deepcopy(STYLE_DESCRIPTION),
+                                 'readable': None, 'reachable': None})
     for plaque, center, basis, size, path in prepared_plaques:
         UsdGeom.Xform.Define(stage, path)
         meshes = _plate(stage, path, str(plaque['code']), center, basis, size, pale, dark)

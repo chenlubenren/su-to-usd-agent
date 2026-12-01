@@ -17,7 +17,11 @@
 - 安装矩形覆盖和牌自身零交叉不能证明牌面外向可见：薄座板底面、扶手内面也可能通过。沿牌面外法线检查局部实体厚度与实际外向净空；适用的家具表面至少核查 15–20 cm 净空，并保存局部真实几何视图。相同类别统一合理尺寸。真实鼠标等曲面小物缺少足够平面时，明确简化该实体且保留合理外形，或建立真实支架；不要放宽覆盖阈值强塞编号。
 - 从当前模型生成读牌视图，盲读时不向核验者提供期望数字。未核实可读性或可达性的编号不能当作可靠任务指代。
 
-共享模块 `su_usd.enrichment.enrich_stage(stage, objects, config)` 接受显式安装面和真实三角形证据；不会自动选择 AABB 表面。`labels` 的每项包含 `object_id / code / size / template_id / evidence / mount`，其中 `mount` 为 `mesh_path / center / normal / up`，位置为米制世界坐标。`numbering_categories` 列出已审阅需编号类别，模块拒绝该类别漏编号或给稀有类型编号。当前生成器用三角网格的立体数字，原文字清理审计之后有意添加，单独记录。
+共享模块 `su_usd.enrichment.enrich_stage(stage, objects, config)` 接受显式安装面和真实三角形证据；不会自动选择 AABB 表面。`labels` 的每项包含 `object_id / code / size / template_id / evidence / mount`，其中 `mount` 为 `mesh_path / center / normal / up`，位置为米制世界坐标。`numbering_categories` 列出已审阅需编号类别，模块拒绝该类别漏编号或给稀有类型编号。物件编号默认采用近黑色薄圆角牌、内缩细黄色圆角线、粗白无衬线数字；字体轮廓为带许可的预采样显式 Mesh，无字体或纹理运行依赖。底牌、边框与白字分别命名 `Plate / Border / Digit0…`，白字还标记 `su_usd:labelElement=glyph`。这些是源文字清理后有意添加的身份文字，单独记录。
+
+既有物件编号换样式使用 `su_usd.label_style.restyle_object_labels(stage, objects, report, selected_object_ids=None)`，返回更新后的 `objects / report / changes`。它先核实 owner 的公开代码、真实安装面、既有编号网格清单，再只替换已登记的编号子网格；原代码字符串（含前导零及原位数）、身份、中心、朝向和尺寸均保留，不从参考图添加前缀或统一补零。新几何限制在原矩形占位与原厚度包络内，门牌不跟随物件样式修改。报告明确记录新旧面数及风格；之后仍需重算实际包围盒、材质与对象网格统计，再打包和同步 SKP。
+
+换样式会重置可读性与邻近遮挡结论。全牌几何投影检查仅对白字 `Digit` 网格计算遮挡，排除 `Plate / Border`；牌面无遮挡不能替代真实照明下字体可读性。至少生成多个大小与朝向的实际场景新旧对照，并重新核对所有编号的安装/外向净空；未实际完成盲读和可达性仍为 `not_run`，不可沿用旧七段数字的通过结论。
 
 `room_plaques` 采用相同安装字段，另带独立 `object_id / room_id / entrance_id`，`room_ids` 传入实际房间ID。模块检查矩形安装面被真实共面三角区域覆盖，以及同模板尺寸一致；完整相对安装一致性、正面可见性、实际盲读和可达视点仍需当前场景审阅。
 

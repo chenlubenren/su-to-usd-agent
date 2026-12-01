@@ -19,7 +19,7 @@ su-usd = "su_usd.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-su_usd = ["*.mjs"]
+su_usd = ["*.mjs", "data/*.json", "data/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
