@@ -86,8 +86,11 @@ def save_source_pair_proofs(stage, destination):
 
 def load_source_pair_proofs(source):
     with np.load(source, allow_pickle=False) as archive:
-        return {str(path): (str(archive['signatures'][i]), archive['pair_ids_'+str(i)].copy())
-                for i, path in enumerate(archive['paths'])}
+        # NpzFile decompresses on each lookup. Read these full tables once,
+        # otherwise a large scene decompresses all signatures per mesh.
+        paths = archive['paths']; signatures = archive['signatures']
+        return {str(path): (str(signatures[i]), archive['pair_ids_'+str(i)].copy())
+                for i, path in enumerate(paths)}
 
 
 def bind_source_pair_proof(entry, xyz):
