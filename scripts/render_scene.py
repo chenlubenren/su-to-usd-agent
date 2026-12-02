@@ -20,6 +20,7 @@ from mathutils import Vector
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from render_source_proofs import load_source_pair_proofs,bind_source_pair_proof
+from render_materials import restore_preview_opacity
 
 p=argparse.ArgumentParser()
 p.add_argument('--source',required=True)
@@ -39,6 +40,7 @@ from pxr import Usd,UsdGeom,UsdLux
 s=Usd.Stage.Open(sys.argv[1])
 sys.path.insert(0,sys.argv[3])
 from render_source_proofs import save_source_pair_proofs
+from render_materials import preview_opacity_facts
 proof_report=save_source_pair_proofs(s,sys.argv[2])
 domes=[]
 for p in s.Traverse():
@@ -47,7 +49,7 @@ for p in s.Traverse():
         texture=light.GetTextureFileAttr().Get()
         if not texture or not texture.path:
             domes.append({'path':str(p.GetPath()),'color':list(light.GetColorAttr().Get()),'intensity':light.GetIntensityAttr().Get(),'exposure':light.GetExposureAttr().Get()})
-print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'default_prim':str(s.GetDefaultPrim().GetPath()) if s.GetDefaultPrim() else '', 'source_pair_proofs':proof_report,'constant_domes':domes}))
+print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'default_prim':str(s.GetDefaultPrim().GetPath()) if s.GetDefaultPrim() else '', 'source_pair_proofs':proof_report,'constant_domes':domes,'preview_opacity':preview_opacity_facts(s)}))
 """
 with tempfile.TemporaryDirectory(prefix='usd-render-proofs-') as proof_directory:
     proof_path=Path(proof_directory)/'pairs.npz'
@@ -67,16 +69,9 @@ if not s.world and usd_facts['constant_domes']:
     world.node_tree.nodes['Background'].inputs['Color'].default_value=(*radiance,1)
     world.node_tree.nodes['Background'].inputs['Strength'].default_value=1
     s.world=world
-# Preserve PreviewSurface opacity as surface transparency in Blender.
-for mat in bpy.data.materials:
-    if not mat.use_nodes:continue
-    for node in mat.node_tree.nodes:
-        if node.type=='BSDF_PRINCIPLED':
-            node.inputs['Transmission Weight'].default_value=0
-            # Blender 5.2's USD importer leaves the new closure Weight at zero
-            # for some PreviewSurface networks. USD has no such zero weight.
-            if 'Weight' in node.inputs and not node.inputs['Weight'].is_linked:
-                node.inputs['Weight'].default_value=1
+# Blender maps numeric USD opacity to transmission rather than Alpha. Restore
+# the original scalar or texture alpha before the exact-sidedness adapter.
+opacity_report=restore_preview_opacity(bpy,usd_facts['preview_opacity'])
 meshes=[o for o in s.objects if o.type=='MESH']
 # Cycles does not honor USD doubleSided=false on coincident front/back meshes.
 # Add a renderer-only transparent backface branch, preserving original USD data.
@@ -168,4 +163,4 @@ s.render.filepath=str(dest)
 bpy.ops.render.render(write_still=True)
 if hashlib.sha256(Path(a.source).read_bytes()).hexdigest()!=source_digest:
     raise RuntimeError('USD changed during rendering; preview must be regenerated')
-dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored','camera':cam.name,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'paired_triangles':pair_report['paired_triangles'],'source_pair_proofs':{**usd_facts['source_pair_proofs'],'bound_meshes':proof_bound_meshes,'unbound_mesh_paths':unbound_proofs},'sidedness':'Renderer-only pairing keeps exact coincident positions, opposite winding, separate side materials and UVs. Unchanged imported meshes may use their unique source USD pair IDs when Blender quantizes corner normals. Source evidence requires identical transforms and exact opposite normals; unproven pairs retain the existing 0.001 normal tolerance. Source USD is unchanged.','authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')
+dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored','camera':cam.name,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'paired_triangles':pair_report['paired_triangles'],'source_pair_proofs':{**usd_facts['source_pair_proofs'],'bound_meshes':proof_bound_meshes,'unbound_mesh_paths':unbound_proofs},'sidedness':'Renderer-only pairing keeps exact coincident positions, opposite winding, separate side materials and UVs. Unchanged imported meshes may use their unique source USD pair IDs when Blender quantizes corner normals. Source evidence requires identical transforms and exact opposite normals; unproven pairs retain the existing 0.001 normal tolerance. Source USD is unchanged.','preview_opacity':opacity_report,'authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')

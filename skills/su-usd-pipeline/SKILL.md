@@ -18,6 +18,7 @@ description: 将 SketchUp SKP 或现有 USD 转换为导航与物体交互场景
 - **转换与清理**：导入后，由当前会话读取对象清单、纹理与多角度视图，写出带证据的显式计划，再让 `run` 执行。按 [审阅与执行契约](references/workflow.md) 操作。
 - **编号、门牌、灯光与物品**：按 [场景增强与能力边界](references/enrichment.md) 操作；这些是场景准备，不包含 SessionBuilder 的会话、任务或问答生成。
 - **检查既有交付**：直接运行 `validate`。字段标准和交付顺序见 [标准交付契约](references/delivery.md)。
+- **材质、透明度、浮空或遮顶区域偏暗的返修**：先核对最终 USD 与渲染器实际导入的参数，按 [材质与支撑返修](references/workflow.md#材质与支撑返修) 保存证据，再冻结并重建交付。
 
 ## 清理判断
 
