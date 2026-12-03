@@ -299,7 +299,11 @@ def _fill_mesh(api, entities, record, materials, invisible_back):
         _fill_mesh_raw(api, face_entities, unit, materials, invisible_back)
         record['singular_uv_fits_regularized'] = record.get('singular_uv_fits_regularized', 0) + unit.get('singular_uv_fits_regularized', 0)
         target = (record['points'][record['triangles'][index]] - record['local_origin']) * record['creation_scale'] / .0254
-        first, second = target[1]-target[0], target[2]-target[0]
+        # Form edges before local-origin subtraction and translation;
+        # skinny nonzero faces amplify cancellation in their normals.
+        source_triangle = record['points'][record['triangles'][index]]
+        first = (source_triangle[1] - source_triangle[0]) * record['creation_scale'] / .0254
+        second = (source_triangle[2] - source_triangle[0]) * record['creation_scale'] / .0254
         normal = np.cross(first, second)
         normal /= np.linalg.norm(normal)
         matrix = np.eye(4)
@@ -377,7 +381,7 @@ def _fill_mesh(api, entities, record, materials, invisible_back):
                 affine_face(index)
 
 
-def _canonical(triangles, uv, material_ids):
+def _canonical(triangles, uv, material_ids, triangle_normals=None):
     # Sort corners and then triangles: SDK is free to reorder faces and vertices.
     rounded = np.round(triangles, 7)
     corner_order = np.lexsort((rounded[:, :, 2], rounded[:, :, 1], rounded[:, :, 0]), axis=1)
@@ -385,8 +389,17 @@ def _canonical(triangles, uv, material_ids):
     uv = np.take_along_axis(uv, corner_order[:, :, None], axis=1)
     keys = np.round(xyz, 7).reshape(-1, 9)
     # Material and UV break ties for coincident faces.
-    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    # SDK normals may be derived from local edges before world translation.
+    # This retains winding without cancellation from adding and removing
+    # a much larger world origin. Original value checks still apply.
+    normals = (np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+               if triangle_normals is None else np.asarray(triangle_normals, np.float64).copy())
+    if normals.shape != (len(triangles), 3) or not np.isfinite(normals).all():
+        raise ValueError('Invalid triangle winding vectors')
+    lengths = np.linalg.norm(normals, axis=1)
+    if np.any(lengths == 0):
+        raise ValueError('Degenerate triangle winding vectors')
+    normals /= lengths[:, None]
     sort_keys = np.column_stack([keys, material_ids, np.round(normals, 5), np.round(uv.reshape(-1, 6), 6)])
     order = np.lexsort(sort_keys[:, ::-1].T)
     return xyz[order], uv[order], np.asarray(material_ids)[order], normals[order]
@@ -438,7 +451,7 @@ def _align_canonical(expected, actual, tolerance):
 
 
 def _verify_mesh(api, entities, record, material_names, tolerance, world_transform):
-    triangles, coords, names, back_coords = [], [], [], []
+    triangles, coords, names, back_coords, winding_vectors = [], [], [], [], []
     collections, faces = [(entities, np.eye(4))], []
     while collections:
         collection, parent_transform = collections.pop()
@@ -475,6 +488,13 @@ def _verify_mesh(api, entities, record, material_names, tolerance, world_transfo
             back_uvq = np.empty_like(vertices)
             api.check(api.SUMeshHelperGetBackSTQCoords(helper, nv.value, back_uvq.ctypes.data_as(C.POINTER(Point)), C.byref(got)))
             composed = world_transform @ partition_transform
+            # Transform edge vectors without world translation. Computing
+            # normals from translated vertices loses significant digits
+            # on valid extremely slender faces, despite unchanged points.
+            local_triangles = vertices[indices]
+            first = (local_triangles[:, 1] - local_triangles[:, 0]) @ composed[:3, :3].T
+            second = (local_triangles[:, 2] - local_triangles[:, 0]) @ composed[:3, :3].T
+            winding_vectors.append(np.cross(first, second))
             world_vertices = vertices @ composed[:3, :3].T + composed[:3, 3]
             triangles.append(world_vertices[indices] * .0254)
             coords.append((uvq[:, :2] / uvq[:, 2:])[indices])
@@ -497,13 +517,13 @@ def _verify_mesh(api, entities, record, material_names, tolerance, world_transfo
                          f"unmatched triangle indices: {missing_indices[:10]}; maximum altitudes (m): {altitudes}")
     expected_ids = [material_names[key] for key in record['materials']]
     expected = _canonical(record['points'][record['triangles']], record['uv'], expected_ids)
-    actual = _canonical(np.concatenate(triangles), np.concatenate(coords), names)
+    actual = _canonical(np.concatenate(triangles), np.concatenate(coords), names, np.concatenate(winding_vectors))
     actual = _align_canonical(expected, actual, tolerance)
     error = float(np.max(np.abs(expected[0] - actual[0])))
     if error > tolerance or not np.array_equal(expected[2], actual[2]) or not np.allclose(expected[3], actual[3], atol=1e-5):
         raise ValueError(f"SKP geometry/material verification failed: {record['path']}; max axis error {error:g} m")
     if record['double_sided']:
-        back = _canonical(np.concatenate(triangles), np.concatenate(back_coords), names)
+        back = _canonical(np.concatenate(triangles), np.concatenate(back_coords), names, np.concatenate(winding_vectors))
         back = _align_canonical(expected, back, tolerance)
     else:
         back = None
