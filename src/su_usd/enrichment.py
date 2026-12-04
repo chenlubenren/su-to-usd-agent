@@ -14,7 +14,7 @@ import re
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade, Vt
 from shapely.geometry import Polygon, box
-from shapely.ops import unary_union
+from shapely import union_all
 
 from .common import identifier
 
@@ -78,7 +78,12 @@ def _covered(triangles, center, right, up, normal, width, height, tolerance=.000
     polygons = [p for p in polygons if p.area > 1e-12 and p.is_valid]
     if not polygons:
         return False
-    region = unary_union(polygons)
+    # Independent dot products can place a shared projected edge a few ulps
+    # apart. GEOS floating overlay may then report one entire adjacent triangle
+    # as overlapping and discard half a real support plate. A picometre overlay
+    # grid stabilizes topology without changing the 0.1 mm support tolerance or
+    # the source mesh. Genuine holes remain holes.
+    region = union_all(polygons, grid_size=1e-12)
     rectangle = box(-width / 2, -height / 2, width / 2, height / 2)
     return region.buffer(tolerance).covers(rectangle)
 
@@ -181,7 +186,8 @@ def enrich_stage(stage, objects, config):
     ``labels`` entries: object_id, code (digits), size [width,height],
     template_id, evidence, mount {mesh_path,center,normal,up}.
     ``numbering_categories`` explicitly selects reviewed categories; every
-    member of a selected category with at least 3 objects must have a label.
+    member of a selected category with at least 2 objects must have a label.
+    ``numbering_min_instances`` may explicitly retain an older threshold.
     ``props`` entries: object_id, category, name, description, center_xy,
     dimensions, support_mesh_path, support_z, mass_kg, mass_source, evidence.
     Props are deliberately box-shaped accessories; descriptions must match.
@@ -206,9 +212,12 @@ def enrich_stage(stage, objects, config):
     if categories & {'unknown', ''}:
         raise ValueError('Unknown source categories cannot be numbered')
     counts = Counter(o['category'] for o in objects)
-    expected = {o['object_id'] for o in objects if o['category'] in categories and counts[o['category']] >= 3}
+    threshold = config.get('numbering_min_instances', 2)
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 2:
+        raise ValueError('Numbering minimum instance count must be an integer of at least two')
+    expected = {o['object_id'] for o in objects if o['category'] in categories and counts[o['category']] >= threshold}
     if {x['object_id'] for x in labels} != expected or len(labels) != len(expected):
-        raise ValueError('Numbering must cover every object in selected categories with at least 3 instances; rare categories stay unnumbered')
+        raise ValueError(f'Numbering must cover every object in selected categories with at least {threshold} instances; singleton categories stay unnumbered')
     codes = [str(x['code']) for x in [*labels, *plaques]]
     if len(set(codes)) != len(codes) or any(not re.fullmatch(r'[0-9]{1,8}', c) for c in codes):
         raise ValueError('Codes must be unique, one to eight digits')

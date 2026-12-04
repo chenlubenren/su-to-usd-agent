@@ -1,4 +1,4 @@
-"""Render an actual USD in Blender; final mode uses its authored lights/camera.
+"""Render an actual USD with authored lights and an authored or external camera.
 
 Run Blender in background with --python this_file -- --source ... --output ...
 Inspection mode alone adds a temporary review camera/daylight, never edits USD.
@@ -21,6 +21,8 @@ from mathutils import Vector
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from render_source_proofs import load_source_pair_proofs,bind_source_pair_proof
 from render_materials import restore_preview_opacity
+from render_camera import load_camera,create_camera
+from render_path_binding import corner_signature,resolve_mesh_path
 
 p=argparse.ArgumentParser()
 p.add_argument('--source',required=True)
@@ -31,8 +33,14 @@ p.add_argument('--bounds')
 p.add_argument('--width',type=int,default=1400)
 p.add_argument('--samples',type=int,default=16)
 p.add_argument('--usd-python',help='Python interpreter with pxr installed; defaults to SU_USD_PYTHON or python on PATH')
+p.add_argument('--camera-file',help='External saved camera JSON; creates a camera only in the render copy')
+p.add_argument('--camera-name',help='Exact saved camera name or original prim path in --camera-file')
 a=p.parse_args(sys.argv[sys.argv.index('--')+1:])
+if bool(a.camera_file)!=bool(a.camera_name):p.error('--camera-file and --camera-name must be supplied together')
+if a.inspect and a.camera_file:p.error('--inspect cannot be combined with an external saved camera')
 source_digest=hashlib.sha256(Path(a.source).read_bytes()).hexdigest()
+external_camera=None
+if a.camera_file:external_camera=load_camera(a.camera_file,a.camera_name,source_digest)
 usd_python=a.usd_python or os.environ.get('SU_USD_PYTHON') or shutil.which('python')
 if not usd_python:raise RuntimeError('A Python interpreter with pxr is required for faithful USD sidedness')
 facts_code="""import json,sys
@@ -41,6 +49,7 @@ s=Usd.Stage.Open(sys.argv[1])
 sys.path.insert(0,sys.argv[3])
 from render_source_proofs import save_source_pair_proofs
 from render_materials import preview_opacity_facts
+from render_path_binding import source_mesh_bindings
 proof_report=save_source_pair_proofs(s,sys.argv[2])
 domes=[]
 for p in s.Traverse():
@@ -49,7 +58,7 @@ for p in s.Traverse():
         texture=light.GetTextureFileAttr().Get()
         if not texture or not texture.path:
             domes.append({'path':str(p.GetPath()),'color':list(light.GetColorAttr().Get()),'intensity':light.GetIntensityAttr().Get(),'exposure':light.GetExposureAttr().Get()})
-print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'default_prim':str(s.GetDefaultPrim().GetPath()) if s.GetDefaultPrim() else '', 'source_pair_proofs':proof_report,'constant_domes':domes,'preview_opacity':preview_opacity_facts(s)}))
+print(json.dumps({'sidedness':{str(p.GetPath()):bool(UsdGeom.Mesh(p).GetDoubleSidedAttr().Get()) for p in s.Traverse() if p.IsA(UsdGeom.Mesh)},'default_prim':str(s.GetDefaultPrim().GetPath()) if s.GetDefaultPrim() else '', 'source_pair_proofs':proof_report,'constant_domes':domes,'preview_opacity':preview_opacity_facts(s),'mesh_bindings':source_mesh_bindings(s)}))
 """
 with tempfile.TemporaryDirectory(prefix='usd-render-proofs-') as proof_directory:
     proof_path=Path(proof_directory)/'pairs.npz'
@@ -75,16 +84,21 @@ opacity_report=restore_preview_opacity(bpy,usd_facts['preview_opacity'])
 meshes=[o for o in s.objects if o.type=='MESH']
 # Cycles does not honor USD doubleSided=false on coincident front/back meshes.
 # Add a renderer-only transparent backface branch, preserving original USD data.
-single_materials={};single_count=0;object_sidedness={};object_proofs={};unbound_proofs=[]
+single_materials={};single_count=0;object_sidedness={};object_proofs={};unbound_proofs=[];recovered_mesh_paths=[]
 for obj in meshes:
     chain=[];node=obj
     while node is not None:
         # USD identifiers cannot contain dots; Blender adds .001 for duplicates.
         chain.append(node.name.split('.')[0]);node=node.parent
     path='/'+'/'.join(reversed(chain))
-    root_path=usd_facts['default_prim']+path
-    if path not in double_sided and root_path in double_sided:path=root_path
-    if path not in double_sided:raise RuntimeError('Cannot bind Blender mesh to USD sidedness: '+path)
+    signature=None
+    if path not in double_sided and usd_facts['default_prim']+path not in double_sided:
+        points=np.empty(len(obj.data.vertices)*3);obj.data.vertices.foreach_get('co',points)
+        indices=np.empty(len(obj.data.loops),dtype=np.int32);obj.data.loops.foreach_get('vertex_index',indices)
+        signature=corner_signature([len(p.vertices) for p in obj.data.polygons],points.reshape(-1,3)[indices])
+    imported_path=path
+    path,recovered=resolve_mesh_path(path,usd_facts['default_prim'],double_sided,usd_facts['mesh_bindings'],signature,np.asarray(obj.matrix_world).T)
+    if recovered:recovered_mesh_paths.append({'imported_path':imported_path,'source_path':path,'ordered_corner_signature':signature,'world_transform_verified':True})
     object_sidedness[obj]=double_sided[path]
     if path in source_pair_proofs:
         mesh=obj.data
@@ -148,9 +162,12 @@ if a.inspect:
     world.node_tree.nodes['Background'].inputs['Strength'].default_value=.6
     s.world=world
 else:
-    if not cameras:raise ValueError('Final USD has no saved camera')
     if not lights and not s.world:raise ValueError('Final USD has no authored illumination')
-    cam=next((c for c in cameras if 'Initial' in c.name),cameras[0])
+    if external_camera:
+        cam=create_camera(bpy,s,external_camera[0],external_camera[1])
+    else:
+        if not cameras:raise ValueError('Final USD has no saved camera; provide --camera-file and --camera-name')
+        cam=next((c for c in cameras if 'Initial' in c.name),cameras[0])
 s.camera=cam
 s.render.engine='CYCLES';s.cycles.samples=a.samples;s.cycles.use_denoising=True
 s.cycles.max_bounces=4;s.cycles.transparent_max_bounces=64
@@ -163,4 +180,4 @@ s.render.filepath=str(dest)
 bpy.ops.render.render(write_still=True)
 if hashlib.sha256(Path(a.source).read_bytes()).hexdigest()!=source_digest:
     raise RuntimeError('USD changed during rendering; preview must be regenerated')
-dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored','camera':cam.name,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'paired_triangles':pair_report['paired_triangles'],'source_pair_proofs':{**usd_facts['source_pair_proofs'],'bound_meshes':proof_bound_meshes,'unbound_mesh_paths':unbound_proofs},'sidedness':'Renderer-only pairing keeps exact coincident positions, opposite winding, separate side materials and UVs. Unchanged imported meshes may use their unique source USD pair IDs when Blender quantizes corner normals. Source evidence requires identical transforms and exact opposite normals; unproven pairs retain the existing 0.001 normal tolerance. Source USD is unchanged.','preview_opacity':opacity_report,'authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')
+dest.with_suffix('.render.json').write_text(json.dumps({'source':str(Path(a.source).resolve()),'source_sha256':source_digest,'mode':'inspection' if a.inspect else 'authored_lighting_external_camera' if external_camera else 'authored','camera':cam.name,'external_camera':external_camera[2] if external_camera else None,'mesh_objects':len(meshes),'single_sided_meshes':single_count,'recovered_mesh_paths':recovered_mesh_paths,'paired_triangles':pair_report['paired_triangles'],'source_pair_proofs':{**usd_facts['source_pair_proofs'],'bound_meshes':proof_bound_meshes,'unbound_mesh_paths':unbound_proofs},'sidedness':'Renderer-only pairing keeps exact coincident positions, opposite winding, separate side materials and UVs. Unchanged imported meshes may use their unique source USD pair IDs when Blender quantizes corner normals. Source evidence requires identical transforms and exact opposite normals; unproven pairs retain the existing 0.001 normal tolerance. Source USD is unchanged.','preview_opacity':opacity_report,'authored_lights':len(lights),'authored_constant_domes':len(usd_facts['constant_domes']),'image':dest.name},indent=2),encoding='utf-8')
