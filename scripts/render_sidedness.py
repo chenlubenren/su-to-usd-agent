@@ -18,7 +18,7 @@ def _read(obj):
     return xyz,normals,uvs,mats
 
 
-def _write(name,xyz,normals,uvs,mats,materials,parent,matrix):
+def _write(name,xyz,normals,uvs,mats,materials,parent,matrix,transform_source=None):
     mesh=bpy.data.meshes.new(name)
     mesh.from_pydata(xyz.reshape(-1,3).tolist(),[],np.arange(len(xyz)*3).reshape(-1,3).tolist())
     for mat in materials:mesh.materials.append(mat)
@@ -27,7 +27,21 @@ def _write(name,xyz,normals,uvs,mats,materials,parent,matrix):
         layer=mesh.uv_layers.new(name=key);layer.data.foreach_set('uv',data.reshape(-1).tolist())
     mesh.normals_split_custom_set(normals.reshape(-1,3).tolist())
     obj=bpy.data.objects.new(name,mesh);bpy.context.scene.collection.objects.link(obj)
-    obj.parent=parent;obj.matrix_local=matrix
+    obj.parent=parent
+    if transform_source is None:
+        obj.matrix_local=matrix
+    else:
+        # matrix_local assignment inverts the evaluated parent and decomposes
+        # the result. At large translated/rotated parents this can move an
+        # unchanged remainder by micrometres, preventing exact side pairing.
+        # Copy the authored transform channels and parent inverse directly.
+        assert transform_source.parent==parent
+        obj.rotation_mode=transform_source.rotation_mode
+        for key in ('location','rotation_euler','rotation_quaternion',
+                    'rotation_axis_angle','scale','delta_location',
+                    'delta_rotation_euler','delta_rotation_quaternion','delta_scale'):
+            setattr(obj,key,getattr(transform_source,key)[:])
+        obj.matrix_parent_inverse=transform_source.matrix_parent_inverse.copy()
     return obj
 
 
@@ -116,12 +130,12 @@ def _consolidate_parent_pairs(meshes,double_sided,source_proofs):
             points.append(a[0][ai]);normals.append(a[1][ai]);indices.append(slots[mat.name])
             uv_front.append(a[2]['st'][ai] if 'st' in a[2] else np.zeros((3,2)))
             uv_back.append(b[2]['st'][bi][border] if 'st' in b[2] else np.zeros((3,2)))
-        created=_write('USD_exact_opposite_sides',np.array(points),np.array(normals),{'st':np.array(uv_front),'su_back_st':np.array(uv_back)},indices,materials,parent,objects[0].matrix_local.copy())
+        created=_write('USD_exact_opposite_sides',np.array(points),np.array(normals),{'st':np.array(uv_front),'su_back_st':np.array(uv_back)},indices,materials,parent,objects[0].matrix_local.copy(),transform_source=objects[0])
         new_objects.append(created);pair_count+=len(pairs)
         for obj,removed in used.items():
             data=datas[obj];keep=np.array([i for i in range(len(data[0])) if i not in removed],int)
             if len(keep):
-                replacement=_write(obj.name+'_remaining',data[0][keep],data[1][keep],{k:v[keep] for k,v in data[2].items()},data[3][keep],[s.material for s in obj.material_slots],parent,obj.matrix_local.copy())
+                replacement=_write(obj.name+'_remaining',data[0][keep],data[1][keep],{k:v[keep] for k,v in data[2].items()},data[3][keep],[s.material for s in obj.material_slots],parent,obj.matrix_local.copy(),transform_source=obj)
                 new_objects.append(replacement);modified.append(replacement)
                 if obj in source_proofs:source_proofs[replacement]=source_proofs[obj][keep]
             remove_objects.append(obj)
@@ -177,14 +191,14 @@ def _consolidate_residual_pairs(meshes,source_proofs):
         primary=next(iter(used))
         created=_write('USD_exact_residual_sides',np.array(points),np.array(normals),
                        {'st':np.array(uv_front),'su_back_st':np.array(uv_back)},indices,materials,
-                       primary.parent,primary.matrix_local.copy())
+                       primary.parent,primary.matrix_local.copy(),transform_source=primary)
         new_objects.append(created);pair_count+=len(matches)
         for obj,removed in used.items():
             data=datas[obj];keep=np.array([i for i in range(len(data[0])) if i not in removed],int)
             if len(keep):
                 replacement=_write(obj.name+'_remaining',data[0][keep],data[1][keep],
                     {k:v[keep] for k,v in data[2].items()},data[3][keep],
-                    [s.material for s in obj.material_slots],obj.parent,obj.matrix_local.copy())
+                    [s.material for s in obj.material_slots],obj.parent,obj.matrix_local.copy(),transform_source=obj)
                 new_objects.append(replacement);remaining.append(replacement)
                 if obj in source_proofs:source_proofs[replacement]=source_proofs[obj][keep]
             remove_objects.append(obj)

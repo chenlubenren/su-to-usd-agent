@@ -87,3 +87,34 @@ for name,expected in [('st',uv if positive else bu[[0,2,1]]),
     actual=np.array([v.uv[:] for v in paired.data.uv_layers[name].data])
     np.testing.assert_array_equal(actual,expected)
 print('PASS: source pair IDs survive remainder rewriting; shifted world stays unpaired; side UVs retained',flush=True)
+
+# A rotated parent far from the origin reproduces matrix_local setter drift:
+# the first pass must not change a remainder's exact world transform before
+# pairing it with the counterpart under another equivalent parent.
+bpy.ops.wm.read_factory_settings(use_empty=True)
+p=parent('rotated local',0);q=parent('rotated other',0)
+parent_matrix=Matrix(((-.3420248031616211,.9396908283233643,0,167.5864715576172),
+                      (-.9396908283233643,-.3420248031616211,0,93.41680145263672),
+                      (0,0,1,0),(0,0,0,1)))
+p.matrix_world=parent_matrix;q.matrix_world=parent_matrix
+f=material('front',(1,0,0));b=material('back',(0,0,1))
+a=_write('two rotated fronts',np.array([tri,tri+shift]),np.array([normal,normal]),
+         {'st':np.array([uv,uv])},[0,0],[f],p,Matrix.Identity(4))
+c=_write('rotated parent back',np.array([tri[[0,2,1]]]),np.array([-normal]),
+         {'st':np.array([bu[[0,2,1]]])},[0],[b],p,Matrix.Identity(4))
+d=_write('rotated other back',np.array([tri[[0,2,1]]+shift]),np.array([-normal]),
+         {'st':np.array([bu[[0,2,1]]])},[0],[b],q,Matrix.Identity(4))
+for o in (a,c,d):
+    o.location=(0,0,0);o.rotation_euler=(0,0,0);o.scale=(1,1,1)
+    o.matrix_parent_inverse=Matrix.Identity(4)
+bpy.context.view_layer.update()
+expected=np.array(a.matrix_world).copy()
+assert np.array_equal(expected,np.array(d.matrix_world))
+report=consolidate_exact_pairs([a,c,d],{o:False for o in (a,c,d)})
+assert report['parent_paired_triangles']==1
+assert report['residual_paired_triangles']==1
+assert not report['single_sided_remaining']
+bpy.context.view_layer.update()
+for o in report['new_objects']:
+    np.testing.assert_array_equal(np.array(o.matrix_world),expected)
+print('PASS: rotated translated parent retains exact transforms through both pairing passes',flush=True)
