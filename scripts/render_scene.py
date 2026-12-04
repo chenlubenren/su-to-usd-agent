@@ -22,7 +22,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from render_source_proofs import load_source_pair_proofs,bind_source_pair_proof
 from render_materials import restore_preview_opacity
 from render_camera import load_camera,create_camera
-from render_path_binding import corner_signature,resolve_mesh_path
+from render_path_binding import corner_signature,resolve_mesh_path,restore_imported_reset_transform
 
 p=argparse.ArgumentParser()
 p.add_argument('--source',required=True)
@@ -92,13 +92,18 @@ for obj in meshes:
         chain.append(node.name.split('.')[0]);node=node.parent
     path='/'+'/'.join(reversed(chain))
     signature=None
+    transform_repair=None
     if path not in double_sided and usd_facts['default_prim']+path not in double_sided:
         points=np.empty(len(obj.data.vertices)*3);obj.data.vertices.foreach_get('co',points)
         indices=np.empty(len(obj.data.loops),dtype=np.int32);obj.data.loops.foreach_get('vertex_index',indices)
         signature=corner_signature([len(p.vertices) for p in obj.data.polygons],points.reshape(-1,3)[indices])
+        transform_repair=restore_imported_reset_transform(bpy,obj,path,double_sided,usd_facts['mesh_bindings'],signature)
     imported_path=path
     path,recovered=resolve_mesh_path(path,usd_facts['default_prim'],double_sided,usd_facts['mesh_bindings'],signature,np.asarray(obj.matrix_world).T)
-    if recovered:recovered_mesh_paths.append({'imported_path':imported_path,'source_path':path,'ordered_corner_signature':signature,'world_transform_verified':True})
+    if recovered:
+        recovery={'imported_path':imported_path,'source_path':path,'ordered_corner_signature':signature,'world_transform_verified':True}
+        if transform_repair:recovery['transform_repair']=transform_repair
+        recovered_mesh_paths.append(recovery)
     object_sidedness[obj]=double_sided[path]
     if path in source_pair_proofs:
         mesh=obj.data

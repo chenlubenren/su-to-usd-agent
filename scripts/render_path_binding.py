@@ -28,6 +28,8 @@ def source_mesh_bindings(stage):
         result[str(prim.GetPath())] = {
             'corner_signature': corner_signature(counts, points[indices]),
             'matrix': np.asarray(cache.GetLocalToWorldTransform(prim)).tolist(),
+            'reset_xform_stack': UsdGeom.Xformable(prim).GetResetXformStack(),
+            'static_local_transform': not any(op.GetNumTimeSamples() for op in UsdGeom.Xformable(prim).GetOrderedXformOps()),
         }
     return result
 
@@ -59,3 +61,61 @@ def resolve_mesh_path(path, default_prim, sidedness, bindings, signature, matrix
     if imported.shape != (4, 4) or not np.array_equal(imported.astype('<f4'), source.astype('<f4')):
         raise ValueError('World transform differs for USD suffix: ' + path)
     return resolved, True
+
+
+def restore_imported_reset_transform(bpy, obj, path, sidedness, bindings, signature):
+    """Repair proven Blender matrix-decomposition loss in the render copy.
+
+    The strict path resolver is unchanged. Only a uniquely identified static
+    reset mesh below an identity parent is eligible. A temporary Blender object
+    must reproduce the imported matrix exactly from the source matrix before
+    its undecomposed values can be carried by matrix_parent_inverse.
+    """
+    from mathutils import Matrix
+    matches = [p for p in sidedness if p.endswith(path)]
+    if len(matches) != 1:
+        raise ValueError('No unique USD path suffix for imported mesh: ' + path)
+    resolved = matches[0]
+    evidence = bindings.get(resolved)
+    if not evidence or evidence['corner_signature'] != signature:
+        raise ValueError('Ordered mesh geometry differs for USD suffix: ' + path)
+    source = np.asarray(evidence['matrix'], dtype='<f4')
+    imported = np.asarray(obj.matrix_world, dtype='<f4').T.copy()
+    if np.array_equal(imported, source):
+        return None
+    identity = np.eye(4, dtype='<f4')
+    if (not evidence.get('reset_xform_stack') or not evidence.get('static_local_transform')
+            or source.shape != (4, 4) or not np.isfinite(source).all()
+            or obj.parent is None or not np.array_equal(np.asarray(obj.parent.matrix_world, dtype='<f4'), identity)
+            or not np.array_equal(np.asarray(obj.matrix_parent_inverse, dtype='<f4'), identity)
+            or obj.children or obj.constraints or obj.modifiers or obj.animation_data):
+        raise ValueError('Unproven reset mesh transform discrepancy: ' + path)
+    probe = bpy.data.objects.new('USD transform decomposition proof', None)
+    bpy.context.scene.collection.objects.link(probe)
+    try:
+        probe.parent = obj.parent
+        probe.rotation_mode = obj.rotation_mode
+        probe.matrix_world = Matrix(source.T.tolist())
+        bpy.context.view_layer.update()
+        predicted = np.asarray(probe.matrix_world, dtype='<f4').T
+        if not np.array_equal(predicted, imported):
+            raise ValueError('Imported transform is not the exact Blender decomposition of USD: ' + path)
+    finally:
+        bpy.data.objects.remove(probe, do_unlink=True)
+    obj.location = (0, 0, 0)
+    obj.rotation_mode = 'QUATERNION'
+    obj.rotation_quaternion = (1, 0, 0, 0)
+    obj.scale = (1, 1, 1)
+    obj.delta_location = (0, 0, 0)
+    obj.delta_rotation_euler = (0, 0, 0)
+    obj.delta_rotation_quaternion = (1, 0, 0, 0)
+    obj.delta_scale = (1, 1, 1)
+    obj.matrix_parent_inverse = Matrix(source.T.tolist())
+    bpy.context.view_layer.update()
+    actual = np.asarray(obj.matrix_world, dtype='<f4').T
+    if not np.array_equal(actual, source):
+        raise ValueError('Could not restore the exact USD float32 world transform: ' + path)
+    return {'source_path': resolved, 'imported_matrix': imported.tolist(),
+            'source_matrix_float32': source.tolist(), 'restored_matrix': actual.tolist(),
+            'ordered_corner_signature': signature,
+            'proof': 'Unique suffix, complete ordered corners, static reset, identity parent, and exact Blender matrix-decomposition reproduction; restored world matrix equals source at float32 precision.'}
