@@ -19,6 +19,10 @@ def test_bold_glyph_holes_and_original_footprint():
         assert np.max(np.abs(all_points[:, 1])) <= size[1]/2+1e-12
         assert all_points[:, 2].min() == 0
         assert all_points[:, 2].max() <= min(.003, size[1]*.03)*1.5
+        for triangles in geometry.values():
+            normals = np.cross(triangles[:, 1]-triangles[:, 0], triangles[:, 2]-triangles[:, 0])
+            front = np.all(triangles[:, :, 2] == triangles[:, :1, 2], axis=1) & (triangles[:, 0, 2] > 0)
+            assert np.all(normals[front, 2] > 0)
         glyphs = [unary_union([Polygon(t[:, :2]) for t in geometry['Digit'+str(i)]]) for i in range(4)]
         assert [len(p.interiors) for p in glyphs] == [1, 1, 2, 2]
         for a, b in zip(glyphs, glyphs[1:]):

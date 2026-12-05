@@ -48,7 +48,9 @@ def _triangles(shape, z):
     result = []
     for poly in constrained_delaunay_triangles(shape).geoms:
         xy = np.asarray(poly.exterior.coords)[:3]
-        if np.cross(xy[1]-xy[0], xy[2]-xy[0]) < 0:
+        a, b = xy[1]-xy[0], xy[2]-xy[0]
+        # Signed area keeps front faces pointing +Z without 2D np.cross.
+        if a[0]*b[1] - a[1]*b[0] < 0:
             xy = xy[[0, 2, 1]]
         result.append(np.c_[xy, np.full(3, z)])
     return np.asarray(result)
